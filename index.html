@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PV Ertrag Italia</title>
+<meta name="description" content="Ertragsprognose und Stromerlöse für Photovoltaikanlagen in Italien (GME PUN Index)">
+<meta name="theme-color" content="#ffffff">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="PV Ertrag">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <img src="icons/soletec-logo.svg" alt="Soletec" class="logo">
+    <div>
+      <div class="brand-name">PV Ertrag Italia</div>
+      <div class="brand-sub">Ertrag · GME PUN · Wirtschaftlichkeit</div>
+    </div>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="anlage" role="tab">Anlage</button>
+    <button class="tab" data-tab="preise" role="tab">Preise</button>
+    <button class="tab" data-tab="bericht" role="tab">Bericht</button>
+  </nav>
+  <div class="proj">
+    <select id="projSelect" aria-label="Gespeicherte Projekte"></select>
+    <button class="btn ghost" id="projSave" title="Projekt speichern">Speichern</button>
+    <button class="btn ghost" id="projDel" title="Projekt löschen">Löschen</button>
+  </div>
+</header>
+
+<main>
+<!-- ============ ANLAGE ============ -->
+<section class="view active" id="view-anlage">
+  <div class="grid-2">
+    <div class="card map-card">
+      <div class="card-head">
+        <h2>Standort</h2>
+        <span class="hint">Auf die Karte tippen oder Marker ziehen</span>
+      </div>
+      <form class="search" id="searchForm">
+        <input id="searchInput" type="search" placeholder="Ort in Italien suchen, z. B. Bolzano, Lecce …" autocomplete="off">
+        <button class="btn" type="submit">Suchen</button>
+        <button class="btn ghost" type="button" id="gpsBtn" title="Aktuellen Standort verwenden">GPS</button>
+      </form>
+      <ul class="search-results" id="searchResults" hidden></ul>
+      <div id="map"></div>
+      <div class="row3">
+        <label>Breitengrad (°N)<input id="lat" data-k="lat" type="number" step="0.00001" inputmode="decimal"></label>
+        <label>Längengrad (°O)<input id="lon" data-k="lon" type="number" step="0.00001" inputmode="decimal"></label>
+        <div class="loc-info"><span id="locName">–</span><span id="locZone" class="pill">–</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Anlage</h2></div>
+      <div class="fields">
+        <label class="span2">Projektname<input data-k="name" type="text"></label>
+        <label class="span2">Montageart / Nachführung
+          <select data-k="mount" id="mount">
+            <option value="fixed">Fest montiert (Dachflächen)</option>
+            <option value="sat">1-Achs-Tracker (horizontale Achse)</option>
+            <option value="dat">2-Achs-Tracker</option>
+          </select>
+        </label>
+        <div class="m-fixed span2 arrays">
+          <div class="arrays-head">
+            <span>Dachflächen / Ausrichtungen</span>
+            <small>Azimut: 0 = Süd · −90 = Ost · +90 = West</small>
+          </div>
+          <div id="arrayList"></div>
+          <div class="arrays-foot">
+            <button type="button" class="btn small" id="addArray">+ Fläche hinzufügen</button>
+            <button type="button" class="btn small ghost" id="ewPreset">Ost/West aufteilen</button>
+            <span class="arrays-sum" id="arraySum"></span>
+          </div>
+        </div>
+        <label class="m-trk">Leistung DC (kWp)<input data-k="kwp" type="number" step="0.1" min="0.1" inputmode="decimal"></label>
+        <label>Wechselrichter AC (kW)<input data-k="acKw" type="number" step="0.1" min="0.1" inputmode="decimal"><small>DC/AC-Verhältnis: <b id="dcac">–</b></small></label>
+        <label class="m-sat">Achsausrichtung (°)<input data-k="axisAz" type="number" step="1" min="-90" max="90" inputmode="decimal"><small>0 = Nord-Süd-Achse</small></label>
+        <label class="m-sat">Max. Drehwinkel (± °)<input data-k="maxRot" type="number" step="1" min="10" max="90" inputmode="decimal"></label>
+        <label class="m-sat check"><input data-k="backtrack" type="checkbox"> Backtracking</label>
+        <label class="m-sat">Belegungsgrad GCR<input data-k="gcr" type="number" step="0.01" min="0.1" max="0.9" inputmode="decimal"></label>
+        <label>Modulmontage
+          <select data-k="montage">
+            <option value="open">Freistehend / gut hinterlüftet</option>
+            <option value="roof">Dach aufgeständert</option>
+            <option value="integrated">Dachintegriert</option>
+          </select>
+        </label>
+        <label>Temp.-Koeffizient Pmax (%/K)<input data-k="gamma" type="number" step="0.01" inputmode="decimal"></label>
+        <label>Bifazial-Mehrertrag (%)<input data-k="bifi" type="number" step="0.5" min="0" max="25" inputmode="decimal"></label>
+        <label>Albedo Boden<input data-k="albedo" type="number" step="0.01" min="0" max="0.9" inputmode="decimal"></label>
+      </div>
+      <details class="more">
+        <summary>Verluste &amp; Wetterdaten</summary>
+        <div class="fields">
+          <label>Verschattung (%)<input data-k="lossShade" type="number" step="0.5" min="0" max="50" inputmode="decimal"></label>
+          <label>Verschmutzung / Schnee (%)<input data-k="lossSoil" type="number" step="0.5" min="0" max="30" inputmode="decimal"></label>
+          <label>DC-Verluste, Mismatch (%)<input data-k="lossDc" type="number" step="0.5" min="0" max="30" inputmode="decimal"></label>
+          <label>WR-Wirkungsgrad (%)<input data-k="invEff" type="number" step="0.1" min="80" max="100" inputmode="decimal"></label>
+          <label>AC-/Trafoverluste (%)<input data-k="lossAc" type="number" step="0.5" min="0" max="20" inputmode="decimal"></label>
+          <label>Verfügbarkeit (%)<input data-k="avail" type="number" step="0.5" min="50" max="100" inputmode="decimal"></label>
+          <label>Wetterjahre von<input data-k="wFrom" type="number" step="1" min="2000" inputmode="numeric"></label>
+          <label>Wetterjahre bis<input data-k="wTo" type="number" step="1" min="2000" inputmode="numeric"></label>
+        </div>
+      </details>
+      <details class="more" open>
+        <summary>Wirtschaftlichkeit</summary>
+        <div class="fields">
+          <label>Inbetriebnahme (Jahr)<input data-k="startYear" type="number" step="1" inputmode="numeric"></label>
+          <label>Betrachtungsdauer (Jahre)<input data-k="life" type="number" step="1" min="5" max="40" inputmode="numeric"></label>
+          <label>Investition (€/kWp)<input data-k="capexKwp" type="number" step="10" min="0" inputmode="decimal"></label>
+          <label>Betriebskosten (€/kWp·a)<input data-k="opexKwp" type="number" step="1" min="0" inputmode="decimal"></label>
+          <label>Kostensteigerung (%/a)<input data-k="opexEsc" type="number" step="0.1" inputmode="decimal"></label>
+          <label>Diskontsatz (%)<input data-k="disc" type="number" step="0.1" inputmode="decimal"></label>
+          <label>Degradation (%/a)<input data-k="deg" type="number" step="0.05" min="0" max="3" inputmode="decimal"></label>
+          <label>Anfangsdegradation Jahr 1 (%)<input data-k="lid" type="number" step="0.1" min="0" max="5" inputmode="decimal"></label>
+          <label>WR-Tausch (€/kWp)<input data-k="invRepl" type="number" step="5" min="0" inputmode="decimal"></label>
+          <label>WR-Tausch im Jahr<input data-k="invReplYear" type="number" step="1" min="0" inputmode="numeric"></label>
+          <label>Eigenverbrauch (%)<input data-k="selfShare" type="number" step="1" min="0" max="100" inputmode="decimal"></label>
+          <label>Bezugspreis (€/kWh)<input data-k="retail" type="number" step="0.01" min="0" inputmode="decimal"><small>Strompreis, den der Eigenverbrauch ersetzt</small></label>
+          <label>Bezugspreis-Steigerung (%/a)<input data-k="retailEsc" type="number" step="0.1" inputmode="decimal"></label>
+        </div>
+      </details>
+      <div class="actions">
+        <button class="btn primary big" id="calcBtn">Ertrag berechnen</button>
+        <span class="status" id="status"></span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ PREISE ============ -->
+<section class="view" id="view-preise">
+  <div class="grid-3">
+    <div class="card">
+      <div class="card-head"><h2>Variante A · Eigene Preise</h2></div>
+      <div class="fields">
+        <label class="span2">Preismodell
+          <select data-k="ownMode" id="ownMode">
+            <option value="flat">Einheitlicher Preis</option>
+            <option value="monthly">Monatspreise</option>
+          </select>
+        </label>
+        <label class="own-flat">Verkaufspreis (€/MWh)<input data-k="ownFlat" type="number" step="1" min="0" inputmode="decimal"></label>
+        <label>Preisänderung (%/a)<input data-k="ownEsc" type="number" step="0.1" inputmode="decimal"></label>
+      </div>
+      <div class="own-monthly month-grid" id="ownMonthly"></div>
+      <p class="note">Diese Preise gelten direkt als Erlös je verkaufter MWh. Profilfaktor und Zonenkorrektur werden nicht angewendet.</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Variante B · Durchschnitt GME</h2></div>
+      <div class="fields">
+        <label>Von Jahr<select data-k="histFrom" id="histFrom"></select></label>
+        <label>Bis Jahr<select data-k="histTo" id="histTo"></select></label>
+        <label class="span2">Preisänderung (%/a)<input data-k="histEsc" type="number" step="0.1" inputmode="decimal"></label>
+      </div>
+      <div class="hist-out" id="histOut"></div>
+      <p class="note">Mittelwert des PUN Index GME je Kalendermonat über die gewählten Jahre. Die Monate werden mit dem PV-Ertrag gewichtet.</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Variante C · Zukunftsprognose</h2></div>
+      <table class="scen-table">
+        <thead><tr><th></th><th>Start (€/MWh)</th><th>Langfristig (€/MWh, real)</th></tr></thead>
+        <tbody>
+          <tr><th><span class="dot s-high"></span>Hoch</th><td><input data-k="fHighP0" type="number" step="1" inputmode="decimal"></td><td><input data-k="fHighPL" type="number" step="1" inputmode="decimal"></td></tr>
+          <tr><th><span class="dot s-base"></span>Basis</th><td><input data-k="fBaseP0" type="number" step="1" inputmode="decimal"></td><td><input data-k="fBasePL" type="number" step="1" inputmode="decimal"></td></tr>
+          <tr><th><span class="dot s-low"></span>Niedrig</th><td><input data-k="fLowP0" type="number" step="1" inputmode="decimal"></td><td><input data-k="fLowPL" type="number" step="1" inputmode="decimal"></td></tr>
+        </tbody>
+      </table>
+      <div class="fields">
+        <label>Übergang (Jahre)<input data-k="fYears" type="number" step="1" min="1" max="30" inputmode="numeric"></label>
+        <label>Inflation (%/a)<input data-k="fInfl" type="number" step="0.1" inputmode="decimal"></label>
+      </div>
+      <p class="note">Der Preis läuft linear vom Startwert zum langfristigen Niveau und wird mit der Inflation fortgeschrieben. Die Monatsverteilung folgt dem Mittel 2019–2025. Das sind Annahmen und keine Prognose des GME.</p>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-head"><h2>Markt-Korrekturen für Varianten B und C</h2></div>
+      <div class="fields">
+        <label>PV-Profilfaktor<input data-k="capture" type="number" step="0.01" min="0.3" max="1.2" inputmode="decimal"><small>Erlös der PV-Stunden ÷ Monatsmittel PUN</small></label>
+        <label>Rückgang Profilfaktor (Pkt./a)<input data-k="captureDecl" type="number" step="0.001" min="0" max="0.05" inputmode="decimal"></label>
+        <label>Zonenkorrektur (%)<input data-k="zoneAdj" type="number" step="0.5" inputmode="decimal"><small>Zonenpreis gegenüber PUN</small></label>
+        <label>Vermarktungskosten (€/MWh)<input data-k="fee" type="number" step="0.5" min="0" inputmode="decimal"></label>
+        <label class="span2">Hauptvariante für Diagramme
+          <select data-k="mainScen" id="mainScen">
+            <option value="own">A · Eigene Preise</option>
+            <option value="hist">B · Durchschnitt GME</option>
+            <option value="base">C · Prognose Basis</option>
+            <option value="low">C · Prognose Niedrig</option>
+            <option value="high">C · Prognose Hoch</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>PUN Index GME · Monatsmittel</h2><button class="btn ghost small" id="resetPrices">Standardwerte</button></div>
+      <div class="table-scroll"><table class="price-table" id="priceTable"></table></div>
+      <p class="note">Werte in €/MWh, editierbar. Quelle: GME, Esiti mercato elettrico. Neue Monate kannst du in der letzten Zeile ergänzen.</p>
+      <button class="btn ghost small" id="addYear">Jahr hinzufügen</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ BERICHT ============ -->
+<section class="view" id="view-bericht">
+  <div class="report-tools">
+    <span class="hint" id="reportHint">Noch keine Berechnung. Unter „Anlage“ auf „Ertrag berechnen“ tippen.</span>
+    <button class="btn primary" id="printBtn">Drucken / PDF</button>
+  </div>
+  <article id="report" class="report" hidden>
+    <header class="r-head">
+      <div>
+        <div class="r-eyebrow">Ertragsprognose Photovoltaik · Italien</div>
+        <h1 id="rTitle">–</h1>
+        <div class="r-meta" id="rMeta"></div>
+      </div>
+      <img src="icons/soletec-logo.svg" alt="Soletec" class="r-logo">
+    </header>
+
+    <section class="r-sec r-top">
+      <div id="rMap" class="r-map"></div>
+      <div class="r-facts">
+        <h3>Standort</h3>
+        <dl class="kv" id="rLoc"></dl>
+        <h3>Anlage</h3>
+        <dl class="kv" id="rPlant"></dl>
+      </div>
+    </section>
+
+    <section class="r-sec">
+      <div class="kpis" id="rKpis"></div>
+    </section>
+
+    <section class="r-sec" id="rSurfSec" hidden>
+      <h2>Dachflächen und Ausrichtungen</h2>
+      <div class="table-scroll"><table class="data-table" id="rSurfTable"></table></div>
+      <p class="note">Alle Flächen speisen in einen gemeinsamen Wechselrichter. Der Ertrag wird Stunde für Stunde je Fläche berechnet und summiert, so dass sich z. B. Ost- und Westflächen über den Tag ergänzen.</p>
+    </section>
+
+    <section class="r-sec">
+      <h2>Monatlicher Ertrag</h2>
+      <div class="chart-box"><canvas id="cMonthly"></canvas></div>
+      <div class="table-scroll"><table class="data-table" id="rMonthTable"></table></div>
+    </section>
+
+    <section class="r-sec r-two">
+      <div>
+        <h2>Mittlerer Tagesverlauf</h2>
+        <div class="chart-box small"><canvas id="cDaily"></canvas></div>
+      </div>
+      <div>
+        <h2>Ertrag je Wetterjahr</h2>
+        <div class="chart-box small"><canvas id="cYears"></canvas></div>
+      </div>
+    </section>
+
+    <section class="r-sec page-break">
+      <h2>Stromerlöse · Variantenvergleich</h2>
+      <div class="table-scroll"><table class="data-table" id="rScenTable"></table></div>
+      <p class="note" id="rScenNote"></p>
+    </section>
+
+    <section class="r-sec r-two">
+      <div>
+        <h2>Strompreis (PUN Index GME)</h2>
+        <div class="chart-box small"><canvas id="cPrices"></canvas></div>
+      </div>
+      <div>
+        <h2>Kumulierter Cashflow</h2>
+        <div class="chart-box small"><canvas id="cCash"></canvas></div>
+      </div>
+    </section>
+
+    <section class="r-sec">
+      <h2 id="rCashTitle">Jahresübersicht</h2>
+      <div class="table-scroll"><table class="data-table dense" id="rCashTable"></table></div>
+    </section>
+
+    <section class="r-sec r-method">
+      <h2>Methodik &amp; Hinweise</h2>
+      <ul id="rMethod"></ul>
+    </section>
+    <footer class="r-foot" id="rFoot"></footer>
+  </article>
+</section>
+</main>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="prices.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

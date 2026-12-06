@@ -1,0 +1,943 @@
+/* PV Ertrag Italia – Ertragssimulation, GME-Preisvarianten, Wirtschaftlichkeit, Bericht */
+(() => {
+'use strict';
+
+const D2R = Math.PI / 180;
+const MONTHS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
+const MONTHS_LONG = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const SCEN = {
+  own:  { label: 'A · Eigene Preise',     short: 'Eigene Preise',    token: '--s-own' },
+  hist: { label: 'B · Durchschnitt GME',  short: 'Ø GME',            token: '--s-hist' },
+  base: { label: 'C · Prognose Basis',    short: 'Prognose Basis',   token: '--s-base' },
+  low:  { label: 'C · Prognose Niedrig',  short: 'Prognose Niedrig', token: '--s-low' },
+  high: { label: 'C · Prognose Hoch',     short: 'Prognose Hoch',    token: '--s-high' }
+};
+const MOUNT_LABEL = { fixed: 'Fest montiert', sat: '1-Achs-Tracker (horizontal)', dat: '2-Achs-Tracker' };
+const MONTAGE = { open: { label: 'Freistehend', U: 29 }, roof: { label: 'Dach aufgeständert', U: 20 }, integrated: { label: 'Dachintegriert', U: 15 } };
+
+const lastFullYear = new Date().getFullYear() - 1;
+const DEFAULTS = {
+  name: 'Beispielanlage Bozen', lat: 46.49835, lon: 11.35476,
+  kwp: 100, acKw: 90, mount: 'fixed', tilt: 30, azim: 0,
+  axisAz: 0, maxRot: 55, backtrack: true, gcr: 0.4,
+  montage: 'open', gamma: -0.30, bifi: 0, albedo: 0.2,
+  lossShade: 0, lossSoil: 2, lossDc: 3, invEff: 97.5, lossAc: 1, avail: 99,
+  wFrom: lastFullYear - 4, wTo: lastFullYear,
+  startYear: new Date().getFullYear() + 1, life: 25, capexKwp: 850, opexKwp: 15, opexEsc: 2, disc: 5,
+  arrays: [{ name: 'Süddach', kwp: 100, tilt: 30, azim: 0 }],
+  deg: 0.4, lid: 1, invRepl: 50, invReplYear: 13, selfShare: 0, retail: 0.25, retailEsc: 2,
+  ownMode: 'flat', ownFlat: 100, ownMonthly: [110, 105, 95, 85, 85, 95, 105, 105, 100, 100, 110, 115], ownEsc: 0,
+  histFrom: 2023, histTo: 2025, histEsc: 0,
+  fHighP0: 125, fHighPL: 105, fBaseP0: 105, fBasePL: 80, fLowP0: 90, fLowPL: 55, fYears: 8, fInfl: 2,
+  capture: 0.90, captureDecl: 0.005, zoneAdj: 0, fee: 0, mainScen: 'hist'
+};
+
+/* ---------------- Speicher ---------------- */
+const store = {
+  get(k, fb) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch { return fb; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* voll oder gesperrt */ } }
+};
+
+/* Zustand vervollständigen; ältere Projekte (eine Ausrichtung) in Dachflächen umwandeln */
+function normalize(st) {
+  const s = Object.assign({}, DEFAULTS, st);
+  s.ownMonthly = [...s.ownMonthly];
+  if (!Array.isArray(st.arrays) || !st.arrays.length) s.arrays = [{ name: 'Dachfläche 1', kwp: s.kwp, tilt: s.tilt, azim: s.azim }];
+  s.arrays = s.arrays.map(a => ({ name: a.name || '', kwp: +a.kwp || 0, tilt: +a.tilt || 0, azim: +a.azim || 0 }));
+  return s;
+}
+let S = normalize(store.get('pv.current', {}));
+const totalKwp = () => S.mount === 'fixed' ? S.arrays.reduce((a, r) => a + r.kwp, 0) : S.kwp;
+let PRICES = store.get('pv.prices', null) || JSON.parse(JSON.stringify(window.GME_PUN_MONTHLY));
+let SIM = null;        // Ergebnis der Ertragssimulation
+let ECON = null;       // Ergebnis Wirtschaftlichkeit
+let LOC = { name: '', region: '', zone: '', country: 'it', elevation: null };
+const weatherCache = new Map();
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const nf = (d = 0) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
+const fmt = (v, d = 0) => (v == null || !isFinite(v)) ? '–' : nf(d).format(v);
+const eur = (v, d = 0) => fmt(v, d) + ' €';
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function toast(msg, ms = 2600) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+/* ---------------- Formular-Bindung ---------------- */
+function readInputs() {
+  $$('[data-k]').forEach(el => {
+    const k = el.dataset.k;
+    if (el.type === 'checkbox') S[k] = el.checked;
+    else if (el.type === 'number' || typeof DEFAULTS[k] === 'number') { const v = parseFloat(el.value); S[k] = isFinite(v) ? v : DEFAULTS[k]; }
+    else S[k] = el.value;
+  });
+  $$('#ownMonthly input').forEach((el, i) => { const v = parseFloat(el.value); S.ownMonthly[i] = isFinite(v) ? v : 0; });
+  $$('#arrayList .arr-row').forEach((row, i) => {
+    const a = S.arrays[i]; if (!a) return;
+    a.name = row.querySelector('[data-a=name]').value;
+    for (const k of ['kwp', 'tilt', 'azim']) { const v = parseFloat(row.querySelector(`[data-a=${k}]`).value); a[k] = isFinite(v) ? v : 0; }
+  });
+  if (S.mount === 'fixed') {
+    S.kwp = +totalKwp().toFixed(3);
+    const big = S.arrays.reduce((b, a) => a.kwp > b.kwp ? a : b, S.arrays[0]);
+    S.tilt = big.tilt; S.azim = big.azim;   // Hauptausrichtung (für Kompatibilität)
+    const kIn = $('[data-k=kwp]'); if (kIn) kIn.value = S.kwp;
+  }
+  updateArraySum();
+}
+
+/* ---------------- Dachflächen-Editor ---------------- */
+function dirText(az) {
+  const d = ['Süd', 'Südwest', 'West', 'Nordwest', 'Nord', 'Nordost', 'Ost', 'Südost'];
+  return d[((Math.round(az / 45) % 8) + 8) % 8];
+}
+function buildArrays() {
+  const list = $('#arrayList'); list.innerHTML = '';
+  S.arrays.forEach((a, i) => {
+    const row = document.createElement('div'); row.className = 'arr-row';
+    row.innerHTML = `
+      <label class="arr-name">Bezeichnung<input data-a="name" id="arr-name-${i}" type="text" value="${String(a.name).replace(/"/g, '&quot;')}"></label>
+      <label>kWp<input data-a="kwp" id="arr-kwp-${i}" type="number" step="0.1" min="0" inputmode="decimal" value="${a.kwp}"></label>
+      <label>Neigung °<input data-a="tilt" id="arr-tilt-${i}" type="number" step="1" min="0" max="90" inputmode="decimal" value="${a.tilt}"></label>
+      <label>Azimut °<input data-a="azim" id="arr-azim-${i}" type="number" step="1" min="-180" max="180" inputmode="decimal" value="${a.azim}"></label>
+      <button type="button" class="arr-del" title="Fläche entfernen" aria-label="Fläche entfernen" ${S.arrays.length < 2 ? 'disabled' : ''}>×</button>
+      <div class="arr-dir">${dirText(a.azim)} · ${fmt(a.tilt)}° geneigt</div>`;
+    row.querySelector('.arr-del').addEventListener('click', () => {
+      readInputs(); S.arrays.splice(i, 1); buildArrays(); readInputs(); saveCurrent(); drawOrientation();
+    });
+    $$('input', row).forEach(inp => inp.addEventListener('change', () => {
+      readInputs(); saveCurrent(); drawOrientation();
+      row.querySelector('.arr-dir').textContent = `${dirText(S.arrays[i].azim)} · ${fmt(S.arrays[i].tilt)}° geneigt`;
+    }));
+    list.appendChild(row);
+  });
+  updateArraySum();
+}
+function updateArraySum() {
+  const el = $('#arraySum'); if (!el) return;
+  el.textContent = `Summe ${fmt(totalKwp(), 1)} kWp`;
+  const r = S.acKw > 0 ? totalKwp() / S.acKw : null;
+  $('#dcac').textContent = r ? fmt(r, 2) : '–';
+}
+function writeInputs() {
+  $$('[data-k]').forEach(el => {
+    const k = el.dataset.k; if (!(k in S)) return;
+    if (el.type === 'checkbox') el.checked = !!S[k];
+    else el.value = S[k];
+  });
+  $$('#ownMonthly input').forEach((el, i) => { el.value = S.ownMonthly[i]; });
+  updateVisibility();
+}
+function updateVisibility() {
+  const m = S.mount;
+  $$('.m-fixed').forEach(e => e.hidden = m !== 'fixed');
+  $$('.m-sat').forEach(e => e.hidden = m !== 'sat');
+  $$('.m-trk').forEach(e => e.hidden = m === 'fixed');
+  $('.own-flat').hidden = S.ownMode !== 'flat';
+  $('.own-monthly').hidden = S.ownMode !== 'monthly';
+}
+function saveCurrent() { store.set('pv.current', S); }
+
+/* ---------------- Tabs ---------------- */
+function showTab(name) {
+  $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  window.scrollTo(0, 0);
+  if (name === 'anlage' && map) setTimeout(() => map.invalidateSize(), 50);
+  if (name === 'bericht') setTimeout(() => { renderReportMap(); Object.values(charts).forEach(c => c && c.resize()); }, 60);
+  try { history.replaceState(null, '', '#' + name); } catch { }
+}
+
+/* ---------------- Karte ---------------- */
+let map, marker, orientLine, rMap, rMarker;
+function tileLayers() {
+  return {
+    'Karte': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }),
+    'Satellit': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Esri World Imagery' })
+  };
+}
+const pinIcon = () => L.divIcon({ className: '', html: '<div class="sun-pin"></div>', iconSize: [22, 22], iconAnchor: [11, 11] });
+
+function initMap() {
+  const layers = tileLayers();
+  map = L.map('map', { center: [S.lat, S.lon], zoom: 13, layers: [layers['Satellit']] });
+  L.control.layers(layers, null, { position: 'topright' }).addTo(map);
+  marker = L.marker([S.lat, S.lon], { draggable: true, icon: pinIcon() }).addTo(map);
+  marker.on('dragend', () => { const p = marker.getLatLng(); setLocation(p.lat, p.lng, false); });
+  map.on('click', e => setLocation(e.latlng.lat, e.latlng.lng, false));
+  map.on('zoomend moveend', drawOrientation);
+  drawOrientation();
+}
+function drawOrientation() {
+  if (!map) return;
+  if (orientLine) { map.removeLayer(orientLine); orientLine = null; }
+  const c = map.latLngToContainerPoint([S.lat, S.lon]);
+  const col = css('--sun') || '#e09a12';
+  if (S.mount === 'fixed') {
+    // ein Pfeil je Dachfläche, Länge nach Leistungsanteil
+    const tot = totalKwp() || 1;
+    const lines = S.arrays.filter(a => a.kwp > 0).map(a => {
+      const A = (a.azim + 180) * D2R, len = 40 + 50 * a.kwp / tot;
+      const p = L.point(c.x + len * Math.sin(A), c.y - len * Math.cos(A));
+      return [[S.lat, S.lon], map.containerPointToLatLng(p)];
+    });
+    orientLine = L.polyline(lines, { color: col, weight: 4, dashArray: '2 8', lineCap: 'round' }).addTo(map);
+  } else if (S.mount === 'sat') {
+    const A = S.axisAz * D2R;
+    const p1 = L.point(c.x + 70 * Math.sin(A), c.y - 70 * Math.cos(A));
+    const p2 = L.point(c.x - 70 * Math.sin(A), c.y + 70 * Math.cos(A));
+    orientLine = L.polyline([map.containerPointToLatLng(p2), map.containerPointToLatLng(p1)], { color: col, weight: 4 }).addTo(map);
+  }
+}
+function setLocation(lat, lon, pan = true) {
+  S.lat = +(+lat).toFixed(5); S.lon = +(+lon).toFixed(5);
+  $('#lat').value = S.lat; $('#lon').value = S.lon;
+  if (marker) marker.setLatLng([S.lat, S.lon]);
+  if (pan && map) map.setView([S.lat, S.lon], Math.max(map.getZoom(), 14));
+  drawOrientation(); saveCurrent(); reverseGeocode();
+}
+
+let revTimer;
+function reverseGeocode() {
+  clearTimeout(revTimer);
+  revTimer = setTimeout(async () => {
+    $('#locName').textContent = 'Ort wird ermittelt …';
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&accept-language=de&lat=${S.lat}&lon=${S.lon}`);
+      const j = await r.json(); const a = j.address || {};
+      LOC.name = a.city || a.town || a.village || a.municipality || a.county || '';
+      LOC.region = a.state || '';
+      LOC.country = a.country_code || '';
+      LOC.zone = window.IT_ZONES[LOC.region] || '';
+      if (!LOC.zone && LOC.region.startsWith('Trentino')) LOC.zone = 'NORD';
+    } catch { LOC.name = ''; LOC.region = ''; LOC.zone = ''; LOC.country = ''; }
+    renderLoc();
+  }, 500);
+}
+function renderLoc() {
+  const nm = [LOC.name, LOC.region].filter(Boolean).join(', ');
+  $('#locName').textContent = nm || `${fmt(S.lat, 4)}° N, ${fmt(S.lon, 4)}° O`;
+  const z = $('#locZone');
+  if (LOC.country && LOC.country !== 'it') { z.textContent = 'Außerhalb Italiens'; z.classList.add('warn'); }
+  else { z.textContent = LOC.zone ? 'Marktzone ' + LOC.zone : 'Marktzone –'; z.classList.remove('warn'); }
+  renderLocTable();
+}
+
+/* Ortssuche (Nominatim, auf Italien beschränkt) */
+async function searchPlace(q) {
+  const ul = $('#searchResults'); ul.innerHTML = '<li>Suche …</li>'; ul.hidden = false;
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=it&limit=6&accept-language=de&q=${encodeURIComponent(q)}`);
+    const list = await r.json();
+    ul.innerHTML = '';
+    if (!list.length) { ul.innerHTML = '<li>Kein Treffer in Italien.</li>'; return; }
+    list.forEach(it => {
+      const li = document.createElement('li'); li.textContent = it.display_name;
+      li.onclick = () => { ul.hidden = true; setLocation(+it.lat, +it.lon, true); };
+      ul.appendChild(li);
+    });
+  } catch { ul.innerHTML = '<li>Suche nicht erreichbar. Bitte Koordinaten direkt eingeben.</li>'; }
+}
+
+/* ---------------- Wetterdaten (Open-Meteo, ERA5) ---------------- */
+async function loadWeather(lat, lon, y1, y2) {
+  const key = `${lat.toFixed(3)},${lon.toFixed(3)},${y1},${y2}`;
+  if (weatherCache.has(key)) return weatherCache.get(key);
+  let end = `${y2}-12-31`;
+  const maxEnd = new Date(Date.now() - 7 * 864e5);
+  if (new Date(end) > maxEnd) end = maxEnd.toISOString().slice(0, 10);
+  const url = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}` +
+    `&start_date=${y1}-01-01&end_date=${end}&hourly=shortwave_radiation,direct_radiation,diffuse_radiation,temperature_2m&timeformat=unixtime&timezone=GMT`;
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('Wetterdienst antwortet mit Fehler ' + r.status);
+  const j = await r.json();
+  if (!j.hourly) throw new Error(j.reason || 'Keine Wetterdaten erhalten');
+  const h = j.hourly;
+  const w = { t: h.time, ghi: h.shortwave_radiation, bh: h.direct_radiation, dhi: h.diffuse_radiation, ta: h.temperature_2m, elevation: j.elevation, y1, y2: +end.slice(0, 4), end };
+  weatherCache.set(key, w);
+  return w;
+}
+
+/* ---------------- Sonnenstand ---------------- */
+function sun(ms, lat, lon) {
+  const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  const doy = Math.floor((ms - Date.UTC(y, 0, 1)) / 864e5) + 1;
+  const hr = d.getUTCHours() + d.getUTCMinutes() / 60;
+  const g = 2 * Math.PI / 365 * (doy - 1 + (hr - 12) / 24);
+  const eot = 229.18 * (0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
+  const dec = 0.006918 - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g) - 0.006758 * Math.cos(2 * g) + 0.000907 * Math.sin(2 * g) - 0.002697 * Math.cos(3 * g) + 0.00148 * Math.sin(3 * g);
+  const ha = ((hr * 60 + eot + 4 * lon) / 4 - 180) * D2R;
+  const la = lat * D2R;
+  const cd = Math.cos(dec), sd = Math.sin(dec), cl = Math.cos(la), sl = Math.sin(la), ch = Math.cos(ha);
+  return {
+    e: -cd * Math.sin(ha), n: cl * sd - sl * cd * ch, u: sl * sd + cl * cd * ch,
+    I0: 1367 * (1.00011 + 0.034221 * Math.cos(g) + 0.00128 * Math.sin(g) + 0.000719 * Math.cos(2 * g) + 0.000077 * Math.sin(2 * g)),
+    month: d.getUTCMonth(), year: y, hourMEZ: (d.getUTCHours() + 1) % 24
+  };
+}
+
+/* ---------------- Ertragssimulation ---------------- */
+function simulate(w, p) {
+  // Flächen: bei fester Montage jede Dachfläche, bei Trackern eine Fläche
+  const surf = (p.mount === 'fixed' ? p.arrays.filter(a => a.kwp > 0) : [{ name: MOUNT_LABEL[p.mount], kwp: p.kwp, tilt: null, azim: null }])
+    .map(a => {
+      let N = null;
+      if (p.mount === 'fixed') {
+        const b = a.tilt * D2R, A = (a.azim + 180) * D2R;
+        N = { e: Math.sin(b) * Math.sin(A), n: Math.sin(b) * Math.cos(A), u: Math.cos(b) };
+      }
+      return { name: a.name, kwp: a.kwp, tilt: a.tilt, azim: a.azim, N, e: 0, poa: 0, pdc: 0 };
+    });
+  const kwpTot = surf.reduce((s, a) => s + a.kwp, 0);
+  if (!kwpTot) throw new Error('Keine Modulleistung angegeben');
+  const ax = p.axisAz * D2R;
+  const r = { e: Math.cos(ax), n: -Math.sin(ax) };   // horizontale Senkrechte zur Achse
+  const maxRot = p.maxRot * D2R;
+  const U = MONTAGE[p.montage].U;
+  const kTemp = 0.9 * (1 - 0.2) / U;
+  const dcFactor = (1 - p.lossShade / 100) * (1 - p.lossSoil / 100) * (1 - p.lossDc / 100) * (1 + p.bifi / 100);
+  const acFactor = (1 - p.lossAc / 100) * (p.avail / 100);
+  const invEff = p.invEff / 100;
+  const acMax = p.acKw > 0 ? p.acKw : Infinity;
+
+  const years = {};
+  const daily = Array.from({ length: 12 }, () => ({ sum: new Float64Array(24), days: new Set() }));
+  let clipped = 0;
+  const n = w.t.length;
+  const yUsed = new Set();
+  for (let i = 0; i < n; i++) {
+    const ghi = w.ghi[i], bh = w.bh[i], dhi = w.dhi[i], ta = w.ta[i];
+    if (ghi == null || ta == null) continue;
+    const s = sun(w.t[i] * 1000 - 1800e3, p.lat, p.lon);
+    const Y = s.year, m = s.month;
+    if (!years[Y]) years[Y] = { ghi: new Float64Array(12), poa: new Float64Array(12), e: new Float64Array(12), hours: 0, surf: surf.map(() => ({ e: 0, poa: 0 })) };
+    const yr = years[Y]; yr.hours++;
+    yr.ghi[m] += ghi / 1000;
+    daily[m].days.add(Math.floor(w.t[i] / 86400));
+    if (ghi <= 0) continue;
+
+    const cosZ = s.u;
+    let dni = 0;
+    if (cosZ > 0.02 && bh > 0) dni = Math.min(bh / Math.max(cosZ, 0.065), 1100);
+    const Ai = Math.min(dni / s.I0, 1);
+
+    // Tracker-Normale (für alle Flächen gleich)
+    let NT = null;
+    if (p.mount === 'dat') NT = s.u > 0 ? { e: s.e, n: s.n, u: s.u } : { e: 0, n: 0, u: 1 };
+    else if (p.mount === 'sat') {
+      let th = 0;
+      if (s.u > 0) {
+        th = Math.atan2(s.e * r.e + s.n * r.n, s.u);
+        if (p.backtrack && p.gcr > 0) {
+          const tmp = Math.cos(th) / p.gcr;
+          if (tmp < 1) th = th - Math.sign(th) * Math.acos(tmp);
+        }
+        th = Math.max(-maxRot, Math.min(maxRot, th));
+      }
+      const st = Math.sin(th), ct = Math.cos(th);
+      NT = { e: st * r.e, n: st * r.n, u: ct };
+    }
+
+    let pdcSum = 0, poaW = 0;
+    for (let j = 0; j < surf.length; j++) {
+      const a = surf[j], N = NT || a.N;
+      const cosB = Math.max(-1, Math.min(1, N.u));
+      const cosAOI = N.e * s.e + N.n * s.n + N.u * s.u;
+      const Rb = Math.max(cosAOI, 0) / Math.max(cosZ, 0.087);
+      const beam = dni * Math.max(cosAOI, 0);
+      const sky = Math.max(dhi, 0) * (Ai * Rb + (1 - Ai) * (1 + cosB) / 2);
+      const gnd = ghi * p.albedo * (1 - cosB) / 2;
+      const poa = beam + sky + gnd;
+      const iam = cosAOI > 0 ? Math.max(0, 1 - 0.05 * (1 / cosAOI - 1)) : 0;
+      const poaEff = beam * iam + (sky + gnd) * 0.95;
+      const tc = ta + poa * kTemp;
+      let pdc = a.kwp * poaEff / 1000 * (1 + p.gamma / 100 * (tc - 25)) * dcFactor;
+      if (pdc < 0) pdc = 0;
+      a.pdc = pdc; pdcSum += pdc;
+      poaW += poa * a.kwp / kwpTot;
+      yr.surf[j].poa += poa / 1000;
+    }
+    // gemeinsamer Wechselrichter: Summe der Flächen, Begrenzung auf AC-Leistung
+    let pac = pdcSum * invEff;
+    if (pac > acMax) { clipped += pac - acMax; pac = acMax; }
+    pac *= acFactor;
+    if (pdcSum > 0) for (let j = 0; j < surf.length; j++) yr.surf[j].e += pac * surf[j].pdc / pdcSum;
+    yr.poa[m] += poaW / 1000;
+    yr.e[m] += pac;
+    daily[m].sum[s.hourMEZ] += pac;
+  }
+
+  // Nur vollständige Jahre mitteln (mind. 360 Tage)
+  const fullYears = Object.keys(years).map(Number).filter(y => years[y].hours >= 360 * 24).sort();
+  const useYears = fullYears.length ? fullYears : Object.keys(years).map(Number);
+  const k = useYears.length;
+  const avg = { ghi: new Array(12).fill(0), poa: new Array(12).fill(0), e: new Array(12).fill(0) };
+  useYears.forEach(y => {
+    for (let m = 0; m < 12; m++) { avg.ghi[m] += years[y].ghi[m] / k; avg.poa[m] += years[y].poa[m] / k; avg.e[m] += years[y].e[m] / k; }
+    surf.forEach((a, j) => { a.e += years[y].surf[j].e / k; a.poa += years[y].surf[j].poa / k; });
+  });
+  const sum = a => a.reduce((x, y) => x + y, 0);
+  const E = sum(avg.e), H = sum(avg.poa), G = sum(avg.ghi);
+  const perYear = useYears.map(y => ({ year: y, e: sum(years[y].e) }));
+  const dailyProfile = daily.map(d => Array.from(d.sum, v => d.days.size ? v / d.days.size : 0));
+  return {
+    monthly: avg, E, H, G, kwp: kwpTot, spec: E / kwpTot, PR: H > 0 ? E / (kwpTot * H) : 0,
+    surfaces: surf.map(a => ({ name: a.name, kwp: a.kwp, tilt: a.tilt, azim: a.azim, e: a.e, poa: a.poa, spec: a.kwp ? a.e / a.kwp : 0 })),
+    perYear, years: useYears, daily: dailyProfile, clipLoss: clipped / k, hours: n
+  };
+}
+
+/* ---------------- Preise ---------------- */
+function monthPrice(y, m) {
+  if (PRICES[y] && isFinite(PRICES[y][m]) && PRICES[y][m] !== null) return PRICES[y][m];
+  if (window.GME_PUN_ANNUAL[y]) return window.GME_PUN_ANNUAL[y];
+  return null;
+}
+function yearAvg(y) {
+  if (PRICES[y]) { const v = PRICES[y].filter(x => isFinite(x) && x !== null); if (v.length) return v.reduce((a, b) => a + b, 0) / v.length; }
+  return window.GME_PUN_ANNUAL[y] ?? null;
+}
+function priceYears() {
+  return Array.from(new Set([...Object.keys(window.GME_PUN_ANNUAL), ...Object.keys(PRICES)].map(Number))).sort((a, b) => a - b);
+}
+function histAvg(from, to) {
+  const out = [];
+  for (let m = 0; m < 12; m++) {
+    let s = 0, c = 0;
+    for (let y = Math.min(from, to); y <= Math.max(from, to); y++) { const v = monthPrice(y, m); if (v != null) { s += v; c++; } }
+    out.push(c ? s / c : 0);
+  }
+  return out;
+}
+function monthShape() {
+  const ys = Object.keys(PRICES).map(Number).filter(y => y >= 2019);
+  const avg = histAvg(Math.min(...ys), Math.max(...ys));
+  const mean = avg.reduce((a, b) => a + b, 0) / 12;
+  return avg.map(v => v / mean);
+}
+const FUT = { base: ['fBaseP0', 'fBasePL'], low: ['fLowP0', 'fLowPL'], high: ['fHighP0', 'fHighPL'] };
+function futureLevel(key, y) {
+  const [a, b] = FUT[key];
+  const p0 = S[a], pl = S[b];
+  const lvl = p0 + (pl - p0) * Math.min(1, y / Math.max(1, S.fYears));
+  return lvl * Math.pow(1 + S.fInfl / 100, y);
+}
+/* Markt-Preisniveau (vor Profilfaktor) im Betriebsjahr y – für Diagramm */
+function marketLevel(key, y) {
+  if (key === 'own') return (S.ownMode === 'flat' ? S.ownFlat : S.ownMonthly.reduce((a, b) => a + b, 0) / 12) * Math.pow(1 + S.ownEsc / 100, y);
+  if (key === 'hist') return histAvg(S.histFrom, S.histTo).reduce((a, b) => a + b, 0) / 12 * Math.pow(1 + S.histEsc / 100, y);
+  return futureLevel(key, y);
+}
+/* Erlöspreis €/MWh je Monat im Betriebsjahr y (0-basiert) */
+function salePrices(key, y, ctx) {
+  const cap = Math.max(0.3, S.capture - S.captureDecl * y) * (1 + S.zoneAdj / 100);
+  let p;
+  if (key === 'own') {
+    const f = Math.pow(1 + S.ownEsc / 100, y);
+    p = S.ownMode === 'flat' ? new Array(12).fill(S.ownFlat * f) : S.ownMonthly.map(v => v * f);
+  } else if (key === 'hist') {
+    const f = Math.pow(1 + S.histEsc / 100, y);
+    p = ctx.hist.map(v => v * f * cap);
+  } else {
+    const lvl = futureLevel(key, y);
+    p = ctx.shape.map(sh => lvl * sh * cap);
+  }
+  return p.map(v => Math.max(0, v - S.fee));
+}
+
+/* ---------------- Wirtschaftlichkeit ---------------- */
+function economics(sim) {
+  const ctx = { hist: histAvg(S.histFrom, S.histTo), shape: monthShape() };
+  const capex = S.capexKwp * S.kwp;
+  const d = S.disc / 100;
+  const res = {};
+  for (const key of Object.keys(SCEN)) {
+    const rows = []; let cum = -capex, npv = -capex, pvCost = capex, pvE = 0, payback = null, totalRev = 0, totalFeed = 0;
+    for (let y = 0; y < S.life; y++) {
+      const ef = (1 - S.lid / 100) * Math.pow(1 - S.deg / 100, y);
+      const prices = salePrices(key, y, ctx);
+      let e = 0, feed = 0, rev = 0;
+      for (let m = 0; m < 12; m++) {
+        const em = sim.monthly.e[m] * ef; e += em;
+        const fm = em * (1 - S.selfShare / 100); feed += fm;
+        rev += fm * prices[m] / 1000;
+      }
+      const esc = Math.pow(1 + S.opexEsc / 100, y);
+      const retailP = S.retail * Math.pow(1 + S.retailEsc / 100, y);
+      const self = e - feed;
+      const save = self * retailP;
+      let cost = S.opexKwp * S.kwp * esc;
+      if (S.invRepl > 0 && y + 1 === S.invReplYear) cost += S.invRepl * S.kwp * esc;
+      const cf = rev + save - cost;
+      const prev = cum; cum += cf;
+      if (payback == null && cum >= 0) payback = y + (cf > 0 ? -prev / cf : 1);
+      const disc = Math.pow(1 + d, y + 1);
+      npv += cf / disc; pvCost += cost / disc; pvE += e / disc;
+      totalRev += rev + save; totalFeed += feed;
+      rows.push({ y: y + 1, cal: S.startYear + y, e, feed, self, retailP, price: feed > 0 ? rev / feed * 1000 : 0, rev, save, cost, cf, cum });
+    }
+    res[key] = {
+      rows, npv, payback, irr: irr([-capex, ...rows.map(r => r.cf)]), lcoe: pvE > 0 ? pvCost / pvE : null,
+      rev1: rows[0].rev + rows[0].save, sale1: rows[0].rev, save1: rows[0].save, totalSave: rows.reduce((a, r) => a + r.save, 0), price1: rows[0].price, totalRev, avgPrice: totalFeed > 0 ? rows.reduce((a, r) => a + r.rev, 0) / totalFeed * 1000 : 0
+    };
+  }
+  res.capex = capex;
+  return res;
+}
+function irr(cfs) {
+  const f = r => cfs.reduce((a, c, i) => a + c / Math.pow(1 + r, i), 0);
+  let lo = -0.99, hi = 1.0, flo = f(lo), fhi = f(hi);
+  if (flo * fhi > 0) return null;
+  for (let i = 0; i < 120; i++) {
+    const mid = (lo + hi) / 2, fm = f(mid);
+    if (flo * fm <= 0) { hi = mid; fhi = fm; } else { lo = mid; flo = fm; }
+  }
+  return (lo + hi) / 2;
+}
+
+/* ---------------- Berechnung ---------------- */
+async function calculate(goToReport = true) {
+  readInputs(); saveCurrent();
+  const st = $('#status'), btn = $('#calcBtn');
+  st.classList.remove('err');
+  if (!(S.lat >= 35 && S.lat <= 47.2 && S.lon >= 6 && S.lon <= 19)) {
+    st.textContent = 'Der Standort liegt nicht in Italien. Bitte einen Punkt in Italien wählen.'; st.classList.add('err'); return;
+  }
+  const y1 = Math.max(1950, Math.min(S.wFrom, S.wTo)), y2 = Math.min(lastFullYear + 1, Math.max(S.wFrom, S.wTo));
+  btn.disabled = true;
+  st.textContent = `Lade Wetterdaten ${y1}–${y2} …`;
+  try {
+    const w = await loadWeather(S.lat, S.lon, y1, y2);
+    LOC.elevation = w.elevation;
+    st.textContent = 'Berechne Ertrag …';
+    await new Promise(r => setTimeout(r, 20));
+    SIM = simulate(w, S);
+    SIM.meta = { y1: w.y1, y2: w.y2, end: w.end };
+    SIM.lat = S.lat; SIM.lon = S.lon;
+    ECON = economics(SIM);
+    renderReport();
+    st.textContent = `Fertig: ${fmt(SIM.E / 1000, 1)} MWh/a aus ${SIM.years.length} Wetterjahren.`;
+    if (goToReport === true) showTab('bericht');
+  } catch (e) {
+    st.textContent = 'Berechnung fehlgeschlagen: ' + (e.message || e) + '. Internetverbindung prüfen und erneut versuchen.';
+    st.classList.add('err');
+  } finally { btn.disabled = false; }
+}
+function recalcEconomics() {
+  readInputs(); saveCurrent(); renderHist();
+  if (SIM) { ECON = economics(SIM); renderReport(); }
+}
+
+/* ---------------- Preis-UI ---------------- */
+function buildOwnMonthly() {
+  const g = $('#ownMonthly'); g.innerHTML = '';
+  MONTHS.forEach((m, i) => {
+    const l = document.createElement('label'); l.textContent = m;
+    const inp = document.createElement('input'); inp.type = 'number'; inp.step = '1'; inp.id = 'own-m-' + i; inp.inputMode = 'decimal';
+    inp.value = S.ownMonthly[i]; l.appendChild(inp); g.appendChild(l);
+  });
+}
+function buildYearSelects() {
+  const ys = priceYears();
+  ['#histFrom', '#histTo'].forEach(sel => {
+    const el = $(sel); el.innerHTML = ys.map(y => `<option value="${y}">${y}</option>`).join('');
+  });
+  $('#histFrom').value = S.histFrom; $('#histTo').value = S.histTo;
+}
+function buildPriceTable() {
+  const t = $('#priceTable');
+  const ys = Object.keys(PRICES).map(Number).sort((a, b) => a - b);
+  let h = '<thead><tr><th>Jahr</th>' + MONTHS.map(m => `<th>${m}</th>`).join('') + '<th>Ø</th></tr></thead><tbody>';
+  ys.forEach(y => {
+    h += `<tr><th>${y}</th>` + PRICES[y].map((v, m) => `<td><input type="number" step="0.01" id="pt-${y}-${m}" data-y="${y}" data-m="${m}" value="${v ?? ''}"></td>`).join('') + `<td class="avg">${fmt(yearAvg(y), 2)}</td></tr>`;
+  });
+  t.innerHTML = h + '</tbody>';
+  $$('input', t).forEach(inp => inp.addEventListener('change', () => {
+    const v = parseFloat(inp.value);
+    PRICES[inp.dataset.y][+inp.dataset.m] = isFinite(v) ? v : null;
+    store.set('pv.prices', PRICES);
+    inp.closest('tr').querySelector('.avg').textContent = fmt(yearAvg(+inp.dataset.y), 2);
+    recalcEconomics();
+  }));
+}
+function renderHist() {
+  const a = histAvg(S.histFrom, S.histTo);
+  const mean = a.reduce((x, y) => x + y, 0) / 12;
+  const w = SIM ? a.reduce((s, v, m) => s + v * SIM.monthly.e[m], 0) / SIM.E : null;
+  $('#histOut').innerHTML = `<div>Mittelwert PUN ${Math.min(S.histFrom, S.histTo)}–${Math.max(S.histFrom, S.histTo)}</div>
+    <div class="big-num">${fmt(mean, 2)} €/MWh</div>
+    ${w ? `<div>PV-gewichtet nach Monatsertrag: <b>${fmt(w, 2)} €/MWh</b>, mit Profilfaktor: <b>${fmt(w * S.capture * (1 + S.zoneAdj / 100), 2)} €/MWh</b></div>` : ''}`;
+}
+
+/* ---------------- Bericht ---------------- */
+const charts = {};
+const col = t => css(t);
+
+function kv(el, pairs) { el.innerHTML = pairs.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join(''); }
+
+function renderReport() {
+  if (!SIM || !ECON) return;
+  $('#report').hidden = false; $('#reportHint').textContent = 'Bericht aktuell. Änderungen an Preisen wirken sofort, Anlagendaten nach „Ertrag berechnen“.';
+  const main = ECON[S.mainScen];
+  $('#rTitle').textContent = S.name || 'PV-Anlage';
+  $('#rMeta').textContent = `${fmt(S.kwp, 1)} kWp · ${MOUNT_LABEL[S.mount]} · erstellt am ${new Date().toLocaleDateString('de-DE')}`;
+
+  renderLocTable();
+  const plant = [
+    ['Leistung DC / AC', `${fmt(S.kwp, 1)} kWp / ${fmt(S.acKw, 1)} kW`],
+    ['Nachführung', MOUNT_LABEL[S.mount]]
+  ];
+  const surfs = SIM.surfaces || [];
+  if (S.mount === 'fixed' && surfs.length === 1) plant.push(['Neigung / Azimut', `${fmt(surfs[0].tilt)}° / ${surfs[0].azim > 0 ? '+' : ''}${fmt(surfs[0].azim)}° ${azText(surfs[0].azim)}`]);
+  if (S.mount === 'fixed' && surfs.length > 1) plant.push(['Dachflächen', surfs.map(a => `${fmt(a.kwp, 1)} kWp ${dirText(a.azim)}`).join(' · ')]);
+  if (S.mount === 'sat') plant.push(['Achse / Drehwinkel', `${fmt(S.axisAz)}° / ±${fmt(S.maxRot)}°${S.backtrack ? ', Backtracking (GCR ' + fmt(S.gcr, 2) + ')' : ''}`]);
+  plant.push(['Montage', MONTAGE[S.montage].label], ['Temp.-Koeffizient', fmt(S.gamma, 2) + ' %/K']);
+  if (S.bifi > 0) plant.push(['Bifazial-Mehrertrag', fmt(S.bifi, 1) + ' % (Albedo ' + fmt(S.albedo, 2) + ')']);
+  const tl = (1 - (1 - S.lossShade / 100) * (1 - S.lossSoil / 100) * (1 - S.lossDc / 100) * (S.invEff / 100) * (1 - S.lossAc / 100) * (S.avail / 100)) * 100;
+  plant.push(['Systemverluste gesamt', fmt(tl, 1) + ' %'], ['Investition', eur(ECON.capex)]);
+  kv($('#rPlant'), plant);
+
+  const kp = [
+    { l: 'Jahresertrag', v: fmt(SIM.E / 1000, 1), u: 'MWh', s: `${fmt(SIM.E)} kWh im Mittel ${SIM.years[0]}–${SIM.years[SIM.years.length - 1]}`, hero: true },
+    { l: 'Spezifischer Ertrag', v: fmt(SIM.spec), u: 'kWh/kWp', s: 'pro Jahr' },
+    { l: 'Performance Ratio', v: fmt(SIM.PR * 100, 1), u: '%', s: `Modulebene ${fmt(SIM.H)} kWh/m²` },
+    S.selfShare > 0
+      ? { l: 'Erlös + Ersparnis Jahr 1', v: fmt(main.rev1), u: '€', s: `Verkauf ${eur(main.sale1)} · Ersparnis ${eur(main.save1)}`, hero: true }
+      : { l: 'Erlös im Jahr 1', v: fmt(main.rev1), u: '€', s: SCEN[S.mainScen].label, hero: true },
+    { l: 'Amortisation', v: main.payback != null ? fmt(main.payback, 1) : '> ' + S.life, u: 'Jahre', s: `IRR ${main.irr != null ? fmt(main.irr * 100, 1) + ' %' : '–'}` },
+    { l: 'Stromgestehungskosten', v: fmt(main.lcoe * 100, 2), u: 'ct/kWh', s: `Kapitalwert ${eur(main.npv)}` }
+  ];
+  $('#rKpis').innerHTML = kp.map(k => `<div class="kpi${k.hero ? ' hero' : ''}"><div class="k-label">${k.l}</div><div class="k-val">${k.v}<span class="k-unit">${k.u}</span></div><div class="k-sub">${k.s}</div></div>`).join('');
+
+  // Monatstabelle
+  const m1 = main.rows[0];
+  const ctx = { hist: histAvg(S.histFrom, S.histTo), shape: monthShape() };
+  const p1 = salePrices(S.mainScen, 0, ctx);
+  const ef1 = 1 - S.lid / 100;
+  const sc = S.selfShare > 0;
+  let th = '<thead><tr><th>Monat</th><th>Global kWh/m²</th><th>Modulebene kWh/m²</th><th>Ertrag kWh</th><th>kWh/kWp</th><th>Anteil</th><th>Preis €/MWh</th><th>Verkauf Jahr 1</th>' +
+    (sc ? '<th>Ersparnis Jahr 1</th>' : '') + '</tr></thead><tbody>';
+  let sumRev = 0, sumSave = 0;
+  for (let m = 0; m < 12; m++) {
+    const e = SIM.monthly.e[m];
+    const rev = e * ef1 * (1 - S.selfShare / 100) * p1[m] / 1000; sumRev += rev;
+    const save = e * ef1 * (S.selfShare / 100) * S.retail; sumSave += save;
+    th += `<tr><td>${MONTHS_LONG[m]}</td><td>${fmt(SIM.monthly.ghi[m], 1)}</td><td>${fmt(SIM.monthly.poa[m], 1)}</td><td>${fmt(e)}</td><td>${fmt(e / SIM.kwp, 1)}</td><td>${fmt(e / SIM.E * 100, 1)} %</td><td>${fmt(p1[m], 1)}</td><td>${eur(rev)}</td>` +
+      (sc ? `<td>${eur(save)}</td>` : '') + '</tr>';
+  }
+  th += `</tbody><tfoot><tr><td>Jahr</td><td>${fmt(SIM.G)}</td><td>${fmt(SIM.H)}</td><td>${fmt(SIM.E)}</td><td>${fmt(SIM.spec)}</td><td>100 %</td><td>${fmt(m1.price, 1)}</td><td>${eur(sumRev)}</td>` +
+    (sc ? `<td>${eur(sumSave)}</td>` : '') + '</tr></tfoot>';
+  $('#rMonthTable').innerHTML = th;
+
+  // Dachflächen
+  const showSurf = S.mount === 'fixed' && surfs.length > 1;
+  $('#rSurfSec').hidden = !showSurf;
+  if (showSurf) {
+    let sh = '<thead><tr><th>Fläche</th><th>Leistung kWp</th><th>Anteil</th><th>Neigung</th><th>Azimut</th><th>Modulebene kWh/m²</th><th>Ertrag kWh/a</th><th>kWh/kWp</th></tr></thead><tbody>';
+    surfs.forEach(a => {
+      sh += `<tr><td>${(a.name || '–').replace(/</g, '&lt;')}</td><td>${fmt(a.kwp, 1)}</td><td>${fmt(a.kwp / SIM.kwp * 100, 0)} %</td><td>${fmt(a.tilt)}°</td><td>${a.azim > 0 ? '+' : ''}${fmt(a.azim)}° ${dirText(a.azim)}</td><td>${fmt(a.poa)}</td><td>${fmt(a.e)}</td><td>${fmt(a.spec)}</td></tr>`;
+    });
+    sh += `</tbody><tfoot><tr><td>Gesamt</td><td>${fmt(SIM.kwp, 1)}</td><td>100 %</td><td></td><td></td><td>${fmt(SIM.H)}</td><td>${fmt(SIM.E)}</td><td>${fmt(SIM.spec)}</td></tr></tfoot>`;
+    $('#rSurfTable').innerHTML = sh;
+  }
+
+  // Variantenvergleich
+  let st = `<thead><tr><th>Variante</th><th>Preis J1 €/MWh</th><th>${sc ? "Erlös + Ersparnis J1" : "Erlös Jahr 1"}</th><th>Ø Preis €/MWh</th><th>Erlöse gesamt</th><th>Kapitalwert</th><th>IRR</th><th>Amortis.</th></tr></thead><tbody>`;
+  for (const key of Object.keys(SCEN)) {
+    const r = ECON[key];
+    st += `<tr class="${key === S.mainScen ? 'main' : ''}"><td><span class="dot" style="background:var(${SCEN[key].token})"></span>${SCEN[key].label}</td><td>${fmt(r.price1, 1)}</td><td>${eur(r.rev1)}</td><td>${fmt(r.avgPrice, 1)}</td><td>${eur(r.totalRev)}</td><td class="${r.npv >= 0 ? 'pos' : 'neg'}">${eur(r.npv)}</td><td>${r.irr != null ? fmt(r.irr * 100, 1) + ' %' : '–'}</td><td>${r.payback != null ? fmt(r.payback, 1) + ' J.' : '> ' + S.life + ' J.'}</td></tr>`;
+  }
+  $('#rScenTable').innerHTML = st + '</tbody>';
+  const hf = Math.min(S.histFrom, S.histTo), ht = Math.max(S.histFrom, S.histTo);
+  $('#rScenNote').innerHTML = `A: eigener Preis ${S.ownMode === 'flat' ? fmt(S.ownFlat, 1) + ' €/MWh' : 'je Monat'}${S.ownEsc ? ', ' + fmt(S.ownEsc, 1) + ' %/a' : ''}. ` +
+    `B: Ø PUN Index GME ${hf}–${ht} je Monat. C: Start ${fmt(S.fLowP0)}/${fmt(S.fBaseP0)}/${fmt(S.fHighP0)} €/MWh → langfristig ${fmt(S.fLowPL)}/${fmt(S.fBasePL)}/${fmt(S.fHighPL)} €/MWh (real) über ${fmt(S.fYears)} Jahre, Inflation ${fmt(S.fInfl, 1)} %/a. ` +
+    `B und C mit PV-Profilfaktor ${fmt(S.capture, 2)} (−${fmt(S.captureDecl, 3)}/a)${S.zoneAdj ? ', Zonenkorrektur ' + fmt(S.zoneAdj, 1) + ' %' : ''}${S.fee ? ', abzügl. ' + fmt(S.fee, 1) + ' €/MWh Vermarktung' : ''}. ` +
+    `Betrachtung ${S.life} Jahre ab ${S.startYear}, Diskontsatz ${fmt(S.disc, 1)} %.` + (sc ? ` Eigenverbrauch ${fmt(S.selfShare)} % des Ertrags, bewertet mit dem Bezugspreis ${fmt(S.retail, 2)} €/kWh (+${fmt(S.retailEsc, 1)} %/a). „Erlös Jahr 1“ und „Erlöse gesamt“ enthalten die Ersparnis von ${eur(main.save1)} im Jahr 1 bzw. ${eur(main.totalSave)} über ${S.life} Jahre.` : '');
+
+  // Cashflow-Tabelle
+  $('#rCashTitle').textContent = 'Jahresübersicht · ' + SCEN[S.mainScen].label;
+  const tot = main.rows.reduce((a, r) => ({ e: a.e + r.e, self: a.self + r.self, feed: a.feed + r.feed, sale: a.sale + r.rev, save: a.save + r.save, cost: a.cost + r.cost, cf: a.cf + r.cf }), { e: 0, self: 0, feed: 0, sale: 0, save: 0, cost: 0, cf: 0 });
+  let ct;
+  if (sc) {
+    ct = `<thead><tr><th>Jahr</th><th>Ertrag kWh</th><th>Eigen&shy;verbrauch kWh</th><th>Bezugs&shy;preis €/kWh</th><th>Ersparnis</th><th>Einspeisung kWh</th><th>Verkaufs&shy;preis €/MWh</th><th>Verkauf</th><th>Kosten</th><th>Cashflow</th><th>Kumuliert</th></tr></thead><tbody>
+      <tr><td>0 · ${S.startYear - 1}</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td>${eur(-ECON.capex)}</td><td class="neg">${eur(-ECON.capex)}</td><td class="neg">${eur(-ECON.capex)}</td></tr>`;
+    main.rows.forEach(r => {
+      ct += `<tr><td>${r.y} · ${r.cal}</td><td>${fmt(r.e)}</td><td>${fmt(r.self)}</td><td>${fmt(r.retailP, 3)}</td><td>${eur(r.save)}</td><td>${fmt(r.feed)}</td><td>${fmt(r.price, 1)}</td><td>${eur(r.rev)}</td><td>${eur(-r.cost)}</td><td class="${r.cf >= 0 ? '' : 'neg'}">${eur(r.cf)}</td><td class="${r.cum >= 0 ? 'pos' : 'neg'}">${eur(r.cum)}</td></tr>`;
+    });
+    ct += `</tbody><tfoot><tr><td>Summe</td><td>${fmt(tot.e)}</td><td>${fmt(tot.self)}</td><td>${fmt(tot.self > 0 ? tot.save / tot.self : 0, 3)}</td><td>${eur(tot.save)}</td><td>${fmt(tot.feed)}</td><td>${fmt(main.avgPrice, 1)}</td><td>${eur(tot.sale)}</td><td>${eur(-tot.cost - ECON.capex)}</td><td>${eur(tot.cf - ECON.capex)}</td><td></td></tr></tfoot>`;
+  } else {
+    ct = `<thead><tr><th>Jahr</th><th>Ertrag kWh</th><th>Preis €/MWh</th><th>Erlöse</th><th>Kosten</th><th>Cashflow</th><th>Kumuliert</th></tr></thead><tbody>
+      <tr><td>0 · ${S.startYear - 1}</td><td></td><td></td><td></td><td>${eur(-ECON.capex)}</td><td class="neg">${eur(-ECON.capex)}</td><td class="neg">${eur(-ECON.capex)}</td></tr>`;
+    main.rows.forEach(r => {
+      ct += `<tr><td>${r.y} · ${r.cal}</td><td>${fmt(r.e)}</td><td>${fmt(r.price, 1)}</td><td>${eur(r.rev)}</td><td>${eur(-r.cost)}</td><td class="${r.cf >= 0 ? '' : 'neg'}">${eur(r.cf)}</td><td class="${r.cum >= 0 ? 'pos' : 'neg'}">${eur(r.cum)}</td></tr>`;
+    });
+    ct += `</tbody><tfoot><tr><td>Summe</td><td>${fmt(tot.e)}</td><td>${fmt(main.avgPrice, 1)}</td><td>${eur(tot.sale)}</td><td>${eur(-tot.cost - ECON.capex)}</td><td>${eur(tot.cf - ECON.capex)}</td><td></td></tr></tfoot>`;
+  }
+  $('#rCashTable').innerHTML = ct;
+
+  // Methodik
+  $('#rMethod').innerHTML = [
+    `Wetterdaten: stündliche Globalstrahlung, Direkt- und Diffusstrahlung sowie Lufttemperatur aus der ERA5-Reanalyse (Copernicus/ECMWF) über Open-Meteo, Mittel der Jahre ${SIM.years.join(', ')}.`,
+    `Strahlung auf Modulebene nach Hay-Davies, Sonnenstand stündlich berechnet; Nachführung ${S.mount === 'sat' ? 'mit idealem Tracking-Winkel' + (S.backtrack ? ' und Backtracking' : '') : S.mount === 'dat' ? 'ideal zweiachsig' : 'keine'}.` + (S.mount === 'fixed' && (SIM.surfaces || []).length > 1 ? ` Jede Dachfläche wird mit eigener Neigung und Ausrichtung berechnet; die Leistungen werden stündlich addiert und gemeinsam über den Wechselrichter begrenzt.` : ''),
+    `Einfallswinkelverluste (ASHRAE, b₀ = 0,05), Modultemperatur nach Faiman/PVsyst (U = ${MONTAGE[S.montage].U} W/m²K), lineare Temperaturkorrektur.` + (SIM.clipLoss > 1 ? ` Wechselrichter-Begrenzung kostet ca. ${fmt(SIM.clipLoss)} kWh/a.` : ''),
+    `Strompreise: PUN bzw. PUN Index GME (Gestore dei Mercati Energetici), Monatsmittel. Für Jahre ohne Monatswerte wird das Jahresmittel verwendet.`,
+    `Der PV-Profilfaktor bildet ab, dass PV-Strom überwiegend in Stunden mit niedrigeren Preisen verkauft wird. Eigenverbrauchte Energie wird mit dem Bezugspreis bewertet (Steigerung ${fmt(S.retailEsc, 1)} %/a), Betriebskosten steigen mit ${fmt(S.opexEsc, 1)} %/a.`,
+    `Horizontabschattung durch Berge oder Gebäude ist nicht automatisch enthalten. Sie wird über den Wert „Verschattung“ (aktuell ${fmt(S.lossShade, 1)} %) berücksichtigt.`,
+    `Alle Angaben sind Schätzungen ohne Gewähr. Tatsächliche Erträge hängen von Wetter, Verschattung, Komponenten und Betrieb ab; künftige Strompreise sind unsicher. Steuern, Förderungen und Finanzierung sind nicht berücksichtigt.`
+  ].map(t => `<li>${t}</li>`).join('');
+
+  $('#rFoot').textContent = `Soletec GmbH · Ertragsprognose „${S.name || 'PV-Anlage'}“ · erstellt am ${new Date().toLocaleDateString('de-DE')} mit PV Ertrag Italia`;
+
+  renderReportMap();
+  renderCharts();
+  renderHist();
+}
+
+/* Druck: Diagramme in Druckgröße und hoher Auflösung als Bild einsetzen,
+   damit sie die Seitenbreite füllen und nicht abgeschnitten werden */
+function chartsToImages() {
+  for (const [id, ch] of Object.entries(charts)) {
+    if (!ch) continue;
+    const box = ch.canvas.parentElement;
+    const narrow = box.classList.contains('small');
+    const w = narrow ? 440 : 720, h = narrow ? 300 : 240;
+    const off = document.createElement('canvas');
+    off.width = w * 3; off.height = h * 3;
+    off.style.width = w + 'px'; off.style.height = h + 'px';
+    const holder = document.createElement('div');
+    holder.style.cssText = `position:fixed;left:-99999px;top:0;width:${w}px;height:${h}px`;
+    holder.appendChild(off); document.body.appendChild(holder);
+    const cfg = { type: ch.config.type, data: ch.config.data, options: Object.assign({}, ch.config.options, { responsive: false, devicePixelRatio: 3, animation: false }) };
+    cfg.options.plugins = Object.assign({}, cfg.options.plugins, { legend: Object.assign({}, cfg.options.plugins.legend, { labels: Object.assign({}, cfg.options.plugins.legend.labels, { font: { size: 11 } }) }) });
+    const tmp = new Chart(off, cfg);
+    tmp.resize(w, h);
+    let img = box.querySelector('img.chart-img');
+    if (!img) { img = document.createElement('img'); img.className = 'chart-img'; img.alt = ''; box.appendChild(img); }
+    img.src = off.toDataURL('image/png');
+    tmp.destroy(); holder.remove();
+  }
+}
+function renderLocTable() {
+  if (!SIM) return;
+  kv($('#rLoc'), [
+    ['Ort', [LOC.name, LOC.region].filter(Boolean).join(', ') || '–'],
+    ['Koordinaten', `${fmt(SIM.lat, 5)}° N, ${fmt(SIM.lon, 5)}° O`],
+    ['Höhe', LOC.elevation != null ? fmt(LOC.elevation) + ' m ü. M.' : '–'],
+    ['Marktzone', LOC.zone || '–'],
+    ['Globalstrahlung', fmt(SIM.G) + ' kWh/m²·a']
+  ]);
+}
+function azText(a) {
+  const d = ['Süd', 'Südwest', 'West', 'Nordwest', 'Nord', 'Nordost', 'Ost', 'Südost'];
+  return '(' + d[((Math.round(a / 45) % 8) + 8) % 8] + ')';
+}
+
+/* Berichtskarte nur aufbauen, wenn sie sichtbar ist (Leaflet braucht die echte Größe) */
+function renderReportMap() {
+  if (!SIM || !$('#view-bericht').classList.contains('active')) return;
+  if (rMap) { rMap.remove(); rMap = null; }
+  rMap = L.map('rMap', { zoomControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, touchZoom: false, boxZoom: false, keyboard: false });
+  tileLayers()['Satellit'].addTo(rMap);
+  L.marker([SIM.lat, SIM.lon], { icon: pinIcon(), interactive: false }).addTo(rMap);
+  rMap.setView([SIM.lat, SIM.lon], 16);
+}
+
+function mkChart(id, cfg) {
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new Chart(document.getElementById(id), cfg);
+}
+function baseOpts(extra = {}) {
+  const grid = col('--line'), tick = col('--muted');
+  return Object.assign({
+    responsive: true, maintainAspectRatio: false, animation: false,
+    interaction: { mode: 'index', intersect: false },
+    plugins: { legend: { labels: { color: tick, boxWidth: 12, font: { size: 11 }, usePointStyle: true, pointStyle: 'rectRounded' } }, tooltip: { callbacks: {} } },
+    scales: {
+      x: { grid: { display: false }, ticks: { color: tick, font: { size: 10 } } },
+      y: { grid: { color: grid }, ticks: { color: tick, font: { size: 10 } }, title: { display: true, color: tick, font: { size: 10 } } }
+    }
+  }, extra);
+}
+function renderCharts() {
+  if (!SIM || !ECON || typeof Chart === 'undefined') return;
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+
+  // Monatsertrag + Einstrahlung
+  const o1 = baseOpts();
+  o1.scales.y.title.text = 'kWh';
+  o1.scales.y2 = { position: 'right', beginAtZero: true, grid: { display: false }, ticks: { color: col('--muted'), font: { size: 10 } }, title: { display: true, text: 'kWh/m²', color: col('--muted'), font: { size: 10 } } };
+  o1.plugins.tooltip.callbacks.label = c => `${c.dataset.label}: ${fmt(c.parsed.y, c.datasetIndex ? 1 : 0)}`;
+  mkChart('cMonthly', {
+    data: {
+      labels: MONTHS,
+      datasets: [
+        { type: 'bar', label: 'Ertrag (kWh)', data: SIM.monthly.e, backgroundColor: col('--cell'), borderRadius: 4, yAxisID: 'y', order: 2 },
+        { type: 'line', label: 'Einstrahlung Modulebene (kWh/m²)', data: SIM.monthly.poa, borderColor: col('--sun-dark'), backgroundColor: col('--sun-dark'), pointRadius: 3, tension: .35, yAxisID: 'y2', order: 1 }
+      ]
+    }, options: o1
+  });
+
+  // Tagesverlauf
+  const o2 = baseOpts(); o2.scales.y.title.text = 'kW (Mittel)'; o2.scales.x.title = { display: true, text: 'Uhrzeit (MEZ)', color: col('--muted'), font: { size: 10 } };
+  o2.plugins.tooltip.callbacks.label = c => `${c.dataset.label}: ${fmt(c.parsed.y, 1)} kW`;
+  const dm = [[5, 'Juni', '--sun-dark'], [2, 'März', '--blue'], [8, 'September', '--gray'], [11, 'Dezember', '--cell']];
+  mkChart('cDaily', {
+    type: 'line',
+    data: { labels: Array.from({ length: 24 }, (_, h) => h), datasets: dm.map(([m, l, t]) => ({ label: l, data: SIM.daily[m], borderColor: col(t), backgroundColor: col(t), pointRadius: 0, tension: .35, borderWidth: 2 })) },
+    options: o2
+  });
+
+  // Jahre
+  const o3 = baseOpts(); o3.scales.y.title.text = 'MWh'; o3.plugins.legend.display = false;
+  o3.scales.y.beginAtZero = true;
+  o3.plugins.tooltip.callbacks.label = c => `${fmt(c.parsed.y, 1)} MWh`;
+  const meanE = SIM.E / 1000;
+  mkChart('cYears', {
+    data: {
+      labels: SIM.perYear.map(p => p.year),
+      datasets: [
+        { type: 'bar', label: 'Ertrag', data: SIM.perYear.map(p => p.e / 1000), backgroundColor: col('--cell'), borderRadius: 4 },
+        { type: 'line', label: 'Mittel', data: SIM.perYear.map(() => meanE), borderColor: col('--sun-dark'), borderDash: [6, 4], pointRadius: 0 }
+      ]
+    }, options: o3
+  });
+
+  // Preise
+  const histYears = priceYears().filter(y => y >= 2010);
+  const futYears = Array.from({ length: S.life }, (_, i) => S.startYear + i);
+  const allYears = Array.from(new Set([...histYears, ...futYears])).sort((a, b) => a - b);
+  const o4 = baseOpts(); o4.scales.y.title.text = '€/MWh';
+  o4.plugins.tooltip.callbacks.label = c => c.parsed.y == null ? null : `${c.dataset.label}: ${fmt(c.parsed.y, 1)} €/MWh`;
+  o4.scales.x.ticks.maxTicksLimit = 10;
+  const scenDs = Object.keys(SCEN).map(key => ({
+    type: 'line', label: SCEN[key].short,
+    data: allYears.map(y => y >= S.startYear && y < S.startYear + S.life ? marketLevel(key, y - S.startYear) : null),
+    borderColor: col(SCEN[key].token), backgroundColor: col(SCEN[key].token), pointRadius: 0, borderWidth: key === S.mainScen ? 3 : 1.6,
+    borderDash: key === 'low' || key === 'high' ? [5, 4] : []
+  }));
+  mkChart('cPrices', {
+    data: {
+      labels: allYears,
+      datasets: [{ type: 'bar', label: 'PUN Jahresmittel', data: allYears.map(y => y <= Math.max(...histYears) ? yearAvg(y) : null), backgroundColor: col('--muted') + '66', borderRadius: 3 }, ...scenDs]
+    }, options: o4
+  });
+
+  // Kumulierter Cashflow
+  const o5 = baseOpts(); o5.scales.y.title.text = '€';
+  o5.scales.y.ticks.callback = v => fmt(v / 1000) + ' T';
+  o5.plugins.tooltip.callbacks.label = c => `${c.dataset.label}: ${eur(c.parsed.y)}`;
+  mkChart('cCash', {
+    type: 'line',
+    data: {
+      labels: Array.from({ length: S.life + 1 }, (_, i) => i),
+      datasets: Object.keys(SCEN).map(key => ({
+        label: SCEN[key].short, data: [-ECON.capex, ...ECON[key].rows.map(r => r.cum)],
+        borderColor: col(SCEN[key].token), backgroundColor: col(SCEN[key].token), pointRadius: 0, borderWidth: key === S.mainScen ? 3 : 1.6,
+        borderDash: key === 'low' || key === 'high' ? [5, 4] : []
+      }))
+    }, options: o5
+  });
+  try { chartsToImages(); } catch (e) { console.warn(e); }
+}
+
+/* ---------------- Projekte ---------------- */
+function projects() { return store.get('pv.projects', {}); }
+function buildProjSelect() {
+  const p = projects(), sel = $('#projSelect');
+  sel.innerHTML = '<option value="">Gespeicherte Projekte …</option>' + Object.keys(p).sort().map(n => `<option value="${encodeURIComponent(n)}">${n.replace(/</g, '&lt;')}</option>`).join('');
+}
+function saveProject() {
+  readInputs();
+  const name = (S.name || '').trim() || 'Projekt ' + new Date().toLocaleDateString('de-DE');
+  S.name = name; $('[data-k="name"]').value = name;
+  const p = projects(); p[name] = JSON.parse(JSON.stringify(S)); store.set('pv.projects', p);
+  buildProjSelect(); $('#projSelect').value = encodeURIComponent(name);
+  toast('Projekt „' + name + '“ gespeichert');
+}
+function loadProject(enc) {
+  const name = decodeURIComponent(enc); const p = projects()[name]; if (!p) return;
+  S = normalize(JSON.parse(JSON.stringify(p))); writeInputs(); buildArrays(); saveCurrent();
+  setLocation(S.lat, S.lon, true); buildYearSelects(); SIM = null; ECON = null;
+  $('#report').hidden = true; $('#reportHint').textContent = 'Projekt geladen. Unter „Anlage“ auf „Ertrag berechnen“ tippen.';
+  toast('Projekt „' + name + '“ geladen'); calculate(false);
+}
+let delArmed = false;
+function deleteProject() {
+  const enc = $('#projSelect').value; if (!enc) { toast('Zuerst ein Projekt auswählen'); return; }
+  const name = decodeURIComponent(enc);
+  if (!delArmed) { delArmed = true; toast('Nochmals auf „Löschen“ tippen, um „' + name + '“ zu löschen'); setTimeout(() => delArmed = false, 4000); return; }
+  delArmed = false;
+  const p = projects(); delete p[name]; store.set('pv.projects', p); buildProjSelect(); toast('Projekt gelöscht');
+}
+
+/* ---------------- Start ---------------- */
+function init() {
+  buildOwnMonthly(); buildYearSelects(); buildPriceTable(); writeInputs(); buildArrays(); buildProjSelect();
+  $('#addArray').addEventListener('click', () => {
+    readInputs();
+    const last = S.arrays[S.arrays.length - 1] || { tilt: 30, azim: 0 };
+    S.arrays.push({ name: 'Dachfläche ' + (S.arrays.length + 1), kwp: 10, tilt: last.tilt, azim: last.azim });
+    buildArrays(); readInputs(); saveCurrent(); drawOrientation();
+  });
+  $('#ewPreset').addEventListener('click', () => {
+    readInputs();
+    const tot = totalKwp() || 20, tilt = S.arrays.length ? Math.min(S.arrays[0].tilt, 20) || 15 : 15;
+    S.arrays = [{ name: 'Ostseite', kwp: +(tot / 2).toFixed(2), tilt, azim: -90 }, { name: 'Westseite', kwp: +(tot / 2).toFixed(2), tilt, azim: 90 }];
+    buildArrays(); readInputs(); saveCurrent(); drawOrientation();
+    toast('Auf Ost/West aufgeteilt. Leistung, Neigung und Azimut bei Bedarf anpassen.');
+  });
+  initMap(); setLocation(S.lat, S.lon, false);
+
+  $$('.tab').forEach(t => t.addEventListener('click', () => showTab(t.dataset.tab)));
+  $('#calcBtn').addEventListener('click', () => calculate(true));
+  $('#searchForm').addEventListener('submit', e => { e.preventDefault(); const q = $('#searchInput').value.trim(); if (q) searchPlace(q); });
+  $('#gpsBtn').addEventListener('click', () => {
+    if (!navigator.geolocation) { toast('GPS ist auf diesem Gerät nicht verfügbar'); return; }
+    navigator.geolocation.getCurrentPosition(p => setLocation(p.coords.latitude, p.coords.longitude, true), () => toast('Standort nicht freigegeben'), { enableHighAccuracy: true, timeout: 10000 });
+  });
+  ['#lat', '#lon'].forEach(s => $(s).addEventListener('change', () => {
+    const la = parseFloat($('#lat').value), lo = parseFloat($('#lon').value);
+    if (isFinite(la) && isFinite(lo)) setLocation(la, lo, true);
+  }));
+  // Anlage-Eingaben: speichern, Sichtbarkeit; Preis-/Wirtschaftlichkeitsfelder: sofort neu rechnen
+  $$('#view-anlage [data-k]').forEach(el => el.addEventListener('change', () => {
+    readInputs(); saveCurrent(); updateVisibility(); drawOrientation();
+    if (el.closest('details') && el.closest('details').querySelector('summary').textContent.startsWith('Wirtschaft')) recalcEconomics();
+  }));
+  $$('#view-preise [data-k], #ownMonthly input').forEach(el => el.addEventListener('change', () => { readInputs(); updateVisibility(); recalcEconomics(); }));
+  $('#resetPrices').addEventListener('click', () => {
+    PRICES = JSON.parse(JSON.stringify(window.GME_PUN_MONTHLY)); store.set('pv.prices', PRICES);
+    buildPriceTable(); buildYearSelects(); recalcEconomics(); toast('GME-Standardwerte wiederhergestellt');
+  });
+  $('#addYear').addEventListener('click', () => {
+    const ys = Object.keys(PRICES).map(Number); const ny = Math.max(...ys) + 1;
+    PRICES[ny] = new Array(12).fill(null); store.set('pv.prices', PRICES);
+    buildPriceTable(); buildYearSelects(); toast('Jahr ' + ny + ' hinzugefügt. Monatswerte eintragen.');
+  });
+  $('#printBtn').addEventListener('click', () => {
+    if (!SIM) { toast('Zuerst den Ertrag berechnen'); return; }
+    window.print();
+  });
+  window.addEventListener('beforeprint', () => { if (rMap) rMap.invalidateSize(); });
+  $('#projSave').addEventListener('click', saveProject);
+  $('#projDel').addEventListener('click', deleteProject);
+  $('#projSelect').addEventListener('change', e => { if (e.target.value) loadProject(e.target.value); });
+
+  const h = (location.hash || '').slice(1);
+  if (['anlage', 'preise', 'bericht'].includes(h)) showTab(h);
+  renderHist();
+  calculate(false);
+
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    navigator.serviceWorker.register('sw.js').catch(() => { });
+  }
+}
+
+if (typeof L === 'undefined') {
+  document.addEventListener('DOMContentLoaded', () => { $('#status').textContent = 'Kartenbibliothek konnte nicht geladen werden. Internetverbindung prüfen.'; });
+} else init();
+})();
