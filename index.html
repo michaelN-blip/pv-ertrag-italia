@@ -102,8 +102,46 @@
           </select>
         </label>
         <label>Temp.-Koeffizient Pmax (%/K)<input data-k="gamma" type="number" step="0.01" inputmode="decimal"></label>
-        <label>Bifazial-Mehrertrag (%)<input data-k="bifi" type="number" step="0.5" min="0" max="25" inputmode="decimal"></label>
-        <label>Albedo Boden<input data-k="albedo" type="number" step="0.01" min="0" max="0.9" inputmode="decimal"></label>
+        <label>Modultyp
+          <select data-k="bifType">
+            <option value="mono">Monofazial (nur Vorderseite)</option>
+            <option value="perc">Bifazial PERC (Bifazialität ≈ 70 %)</option>
+            <option value="topcon">Bifazial TOPCon (≈ 80 %)</option>
+            <option value="hjt">Bifazial HJT (≈ 85 %)</option>
+            <option value="manual">Bifazial – Mehrertrag selbst eingeben</option>
+          </select>
+        </label>
+        <label>Untergrund unter den Modulen
+          <select data-k="groundType">
+            <option value="grass">Wiese, grün</option>
+            <option value="grassDry">Wiese, im Sommer trocken</option>
+            <option value="soil">Erde / Acker</option>
+            <option value="gravel">Kies / Schotter, hell</option>
+            <option value="gravelWhite">Weißer Kies / Marmorsplitt</option>
+            <option value="concrete">Beton</option>
+            <option value="tiles">Ziegeldach</option>
+            <option value="metal">Blech- / Sandwichdach</option>
+            <option value="bitumen">Bitumen / Dachpappe, dunkel</option>
+            <option value="roofGravel">Flachdach mit Kies</option>
+            <option value="membrane">Helle Dachfolie (weiß / hellgrau)</option>
+            <option value="custom">Eigener Albedo-Wert</option>
+          </select>
+          <small id="albedoInfo"></small>
+        </label>
+        <label class="bf-custom">Albedo Boden<input data-k="albedo" type="number" step="0.01" min="0" max="0.9" inputmode="decimal"><small>Anteil des Lichts, den der Boden zurückwirft</small></label>
+        <label class="bf-auto bf-fixed">Aufstellung
+          <select data-k="bifSetup">
+            <option value="roofFlush">Dachparallel auf Schrägdach</option>
+            <option value="flatRack">Flachdach, aufgeständert in Reihen</option>
+            <option value="field">Freifläche, fest in Reihen</option>
+            <option value="agri">Agri-PV / hoch aufgeständert</option>
+          </select>
+          <small>Setzt Bodenabstand und Belegungsgrad als Vorschlag</small>
+        </label>
+        <label class="bf-auto"><span id="bifHeightLbl">Bodenabstand Modulunterkante (m)</span><input data-k="bifHeight" type="number" step="0.05" min="0" max="10" inputmode="decimal"><small id="bifHeightHint"></small></label>
+        <label class="bf-auto bf-fixed">Belegungsgrad der Reihen (GCR)<input data-k="bifGcr" type="number" step="0.01" min="0.1" max="1" inputmode="decimal"><small>Modultiefe ÷ Reihenabstand · dachparallel ≈ 0,9</small></label>
+        <label class="bf-man">Bifazial-Mehrertrag (%)<input data-k="bifi" type="number" step="0.5" min="0" max="25" inputmode="decimal"></label>
+        <div class="bif-result bf-auto" id="bifResult"></div>
       </div>
       <details class="more" open>
         <summary>Verluste, Horizont &amp; Wetterdaten</summary>
