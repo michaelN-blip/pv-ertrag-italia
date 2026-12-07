@@ -21,8 +21,9 @@ const DEFAULTS = {
   kwp: 100, acKw: 90, mount: 'fixed', tilt: 30, azim: 0,
   axisAz: 0, maxRot: 55, backtrack: true, gcr: 0.4,
   montage: 'open', gamma: -0.30, bifi: 0, albedo: 0.2,
+  lossMode: 'pvgis', sysLoss: 14, horizon: true,
   lossShade: 0, lossSoil: 2, lossDc: 3, invEff: 97.5, lossAc: 1, avail: 99,
-  wFrom: lastFullYear - 4, wTo: lastFullYear,
+  wFrom: 2005, wTo: 2023,
   startYear: new Date().getFullYear() + 1, life: 25, capexKwp: 850, opexKwp: 15, opexEsc: 2, disc: 5,
   arrays: [{ name: 'Süddach', kwp: 100, tilt: 30, azim: 0 }],
   deg: 0.4, lid: 1, invRepl: 50, invReplYear: 13, selfShare: 0, retail: 0.25, retailEsc: 2,
@@ -43,6 +44,7 @@ function normalize(st) {
   const s = Object.assign({}, DEFAULTS, st);
   s.ownMonthly = [...s.ownMonthly];
   if (!Array.isArray(st.arrays) || !st.arrays.length) s.arrays = [{ name: 'Dachfläche 1', kwp: s.kwp, tilt: s.tilt, azim: s.azim }];
+  if (!st.lossMode) { s.lossMode = 'pvgis'; s.sysLoss = 14; s.horizon = true; s.wFrom = 2005; s.wTo = 2023; }
   s.arrays = s.arrays.map(a => ({ name: a.name || '', kwp: +a.kwp || 0, tilt: +a.tilt || 0, azim: +a.azim || 0 }));
   return s;
 }
@@ -136,6 +138,8 @@ function updateVisibility() {
   $$('.m-fixed').forEach(e => e.hidden = m !== 'fixed');
   $$('.m-sat').forEach(e => e.hidden = m !== 'sat');
   $$('.m-trk').forEach(e => e.hidden = m === 'fixed');
+  $$('.lm-pvgis').forEach(e => e.hidden = S.lossMode !== 'pvgis');
+  $$('.lm-detail').forEach(e => e.hidden = S.lossMode === 'pvgis');
   $('.own-flat').hidden = S.ownMode !== 'flat';
   $('.own-monthly').hidden = S.ownMode !== 'monthly';
 }
@@ -261,6 +265,60 @@ async function loadWeather(lat, lon, y1, y2) {
   return w;
 }
 
+/* ---------------- Berghorizont aus Geländedaten (Copernicus DEM über Open-Meteo) ---------------- */
+const HOR_STEP = 15;                       // Azimutschritt in Grad (Kompass, 0 = Nord)
+const HOR_DIST = [0.2, 0.4, 0.7, 1, 1.5, 2, 3, 4, 5, 7, 10, 14, 20, 30]; // km (337 Punkte = 4 Abfragen)
+const horizonCache = new Map();
+async function loadHorizon(lat, lon, onWait) {
+  const key = `${lat.toFixed(4)},${lon.toFixed(4)}`;
+  if (horizonCache.has(key)) return horizonCache.get(key);
+  const stored = store.get('pv.hor.' + key, null);
+  if (stored) { horizonCache.set(key, stored); return stored; }
+  const R = 6371, pts = [[lat, lon]];
+  const nAz = 360 / HOR_STEP;
+  for (let i = 0; i < nAz; i++) {
+    const az = i * HOR_STEP * D2R;
+    for (const d of HOR_DIST) pts.push([lat + (d / R) * Math.cos(az) / D2R, lon + (d / (R * Math.cos(lat * D2R))) * Math.sin(az) / D2R]);
+  }
+  const elev = [];
+  for (let k = 0; k < pts.length; k += 100) {
+    const chunk = pts.slice(k, k + 100);
+    const url = `https://api.open-meteo.com/v1/elevation?latitude=${chunk.map(p => p[0].toFixed(5)).join(',')}&longitude=${chunk.map(p => p[1].toFixed(5)).join(',')}`;
+    let r;
+    for (let tries = 0; ; tries++) {
+      r = await fetch(url);
+      if (r.status !== 429 || tries >= 3) break;
+      // Abfragelimit des kostenlosen Dienstes: kurz warten und erneut versuchen
+      const sec = 20 + tries * 20;
+      if (onWait) onWait(sec);
+      await new Promise(res => setTimeout(res, sec * 1000));
+    }
+    if (!r.ok) throw new Error('Geländedaten nicht erreichbar (' + r.status + ')');
+    const j = await r.json();
+    elev.push(...j.elevation);
+  }
+  const h0 = elev[0] + 2;                  // Augenhöhe der Module ca. 2 m über Gelände
+  const hor = [];
+  for (let i = 0; i < nAz; i++) {
+    let mx = 0;
+    HOR_DIST.forEach((d, j) => {
+      const h = elev[1 + i * HOR_DIST.length + j];
+      const drop = 0.87 * (d * 1000) ** 2 / (2 * R * 1000);   // Erdkrümmung mit Refraktion
+      const ang = Math.atan((h - h0 - drop) / (d * 1000)) / D2R;
+      if (ang > mx) mx = ang;
+    });
+    hor.push(+mx.toFixed(1));
+  }
+  horizonCache.set(key, hor); store.set('pv.hor.' + key, hor);
+  return hor;
+}
+/* Horizonthöhe in Grad für Kompass-Azimut (0 = Nord, 90 = Ost) */
+function horAt(hor, azDeg) {
+  const step = 360 / hor.length;
+  const x = ((azDeg % 360) + 360) % 360 / step, i = Math.floor(x), f = x - i;
+  return hor[i % hor.length] * (1 - f) + hor[(i + 1) % hor.length] * f;
+}
+
 /* ---------------- Sonnenstand ---------------- */
 function sun(ms, lat, lon) {
   const d = new Date(ms);
@@ -299,9 +357,12 @@ function simulate(w, p) {
   const maxRot = p.maxRot * D2R;
   const U = MONTAGE[p.montage].U;
   const kTemp = 0.9 * (1 - 0.2) / U;
-  const dcFactor = (1 - p.lossShade / 100) * (1 - p.lossSoil / 100) * (1 - p.lossDc / 100) * (1 + p.bifi / 100);
-  const acFactor = (1 - p.lossAc / 100) * (p.avail / 100);
-  const invEff = p.invEff / 100;
+  const pv = p.lossMode === 'pvgis';
+  const dcFactor = (1 - p.lossShade / 100) * (1 + p.bifi / 100) * (pv ? (1 - p.sysLoss / 100) : (1 - p.lossSoil / 100) * (1 - p.lossDc / 100));
+  const acFactor = pv ? 1 : (1 - p.lossAc / 100) * (p.avail / 100);
+  const invEff = pv ? 1 : p.invEff / 100;
+  const hor = p.horizonProfile || null;
+  let eNoHor = 0, eAll = 0;
   const acMax = p.acKw > 0 ? p.acKw : Infinity;
 
   const years = {};
@@ -342,21 +403,31 @@ function simulate(w, p) {
       NT = { e: st * r.e, n: st * r.n, u: ct };
     }
 
-    let pdcSum = 0, poaW = 0;
+    // Sonne hinter dem Berg? Dann keine Direktstrahlung (auch kein zirkumsolarer Anteil)
+    let blocked = false;
+    if (hor && s.u > 0) {
+      const elev = Math.asin(Math.min(1, s.u)) / D2R;
+      const azC = Math.atan2(s.e, s.n) / D2R;
+      blocked = elev < horAt(hor, azC);
+    }
+    let pdcSum = 0, poaW = 0, pdcFree = 0;
     for (let j = 0; j < surf.length; j++) {
       const a = surf[j], N = NT || a.N;
       const cosB = Math.max(-1, Math.min(1, N.u));
       const cosAOI = N.e * s.e + N.n * s.n + N.u * s.u;
       const Rb = Math.max(cosAOI, 0) / Math.max(cosZ, 0.087);
-      const beam = dni * Math.max(cosAOI, 0);
-      const sky = Math.max(dhi, 0) * (Ai * Rb + (1 - Ai) * (1 + cosB) / 2);
-      const gnd = ghi * p.albedo * (1 - cosB) / 2;
-      const poa = beam + sky + gnd;
       const iam = cosAOI > 0 ? Math.max(0, 1 - 0.05 * (1 / cosAOI - 1)) : 0;
-      const poaEff = beam * iam + (sky + gnd) * 0.95;
-      const tc = ta + poa * kTemp;
-      let pdc = a.kwp * poaEff / 1000 * (1 + p.gamma / 100 * (tc - 25)) * dcFactor;
-      if (pdc < 0) pdc = 0;
+      const gnd = ghi * p.albedo * (1 - cosB) / 2;
+      const calc = (blk) => {
+        const beam = blk ? 0 : dni * Math.max(cosAOI, 0);
+        const sky = Math.max(dhi, 0) * ((blk ? 0 : Ai * Rb) + (1 - Ai) * (1 + cosB) / 2);
+        const poa = beam + sky + gnd;
+        const poaEff = beam * iam + (sky + gnd) * 0.95;
+        const tc = ta + poa * kTemp;
+        return [Math.max(0, a.kwp * poaEff / 1000 * (1 + p.gamma / 100 * (tc - 25)) * dcFactor), poa];
+      };
+      const [pdc, poa] = calc(blocked);
+      pdcFree += blocked ? calc(false)[0] : pdc;
       a.pdc = pdc; pdcSum += pdc;
       poaW += poa * a.kwp / kwpTot;
       yr.surf[j].poa += poa / 1000;
@@ -365,6 +436,7 @@ function simulate(w, p) {
     let pac = pdcSum * invEff;
     if (pac > acMax) { clipped += pac - acMax; pac = acMax; }
     pac *= acFactor;
+    eNoHor += Math.min(pdcFree * invEff, acMax) * acFactor; eAll += pac;
     if (pdcSum > 0) for (let j = 0; j < surf.length; j++) yr.surf[j].e += pac * surf[j].pdc / pdcSum;
     yr.poa[m] += poaW / 1000;
     yr.e[m] += pac;
@@ -387,7 +459,8 @@ function simulate(w, p) {
   return {
     monthly: avg, E, H, G, kwp: kwpTot, spec: E / kwpTot, PR: H > 0 ? E / (kwpTot * H) : 0,
     surfaces: surf.map(a => ({ name: a.name, kwp: a.kwp, tilt: a.tilt, azim: a.azim, e: a.e, poa: a.poa, spec: a.kwp ? a.e / a.kwp : 0 })),
-    perYear, years: useYears, daily: dailyProfile, clipLoss: clipped / k, hours: n
+    perYear, years: useYears, daily: dailyProfile, clipLoss: clipped / k, hours: n,
+    horizon: hor, horLoss: hor && eNoHor > 0 ? 1 - eAll / eNoHor : 0
   };
 }
 
@@ -513,14 +586,19 @@ async function calculate(goToReport = true) {
   try {
     const w = await loadWeather(S.lat, S.lon, y1, y2);
     LOC.elevation = w.elevation;
+    let hor = null, horErr = '';
+    if (S.horizon) {
+      st.textContent = 'Berechne Berghorizont aus Geländedaten …';
+      try { hor = await loadHorizon(S.lat, S.lon, sec => { st.textContent = `Geländedienst ist ausgelastet – neuer Versuch in ${sec} s …`; }); } catch (e) { horErr = ' Horizont konnte nicht geladen werden und ist nicht berücksichtigt.'; }
+    }
     st.textContent = 'Berechne Ertrag …';
     await new Promise(r => setTimeout(r, 20));
-    SIM = simulate(w, S);
+    SIM = simulate(w, Object.assign({}, S, { horizonProfile: hor }));
     SIM.meta = { y1: w.y1, y2: w.y2, end: w.end };
     SIM.lat = S.lat; SIM.lon = S.lon;
     ECON = economics(SIM);
     renderReport();
-    st.textContent = `Fertig: ${fmt(SIM.E / 1000, 1)} MWh/a aus ${SIM.years.length} Wetterjahren.`;
+    st.textContent = `Fertig: ${fmt(SIM.E / 1000, 1)} MWh/a aus ${SIM.years.length} Wetterjahren${hor ? `, Horizontverlust ${fmt(SIM.horLoss * 100, 1)} %` : ''}.` + horErr;
     if (goToReport === true) showTab('bericht');
   } catch (e) {
     st.textContent = 'Berechnung fehlgeschlagen: ' + (e.message || e) + '. Internetverbindung prüfen und erneut versuchen.';
@@ -597,8 +675,10 @@ function renderReport() {
   if (S.mount === 'sat') plant.push(['Achse / Drehwinkel', `${fmt(S.axisAz)}° / ±${fmt(S.maxRot)}°${S.backtrack ? ', Backtracking (GCR ' + fmt(S.gcr, 2) + ')' : ''}`]);
   plant.push(['Montage', MONTAGE[S.montage].label], ['Temp.-Koeffizient', fmt(S.gamma, 2) + ' %/K']);
   if (S.bifi > 0) plant.push(['Bifazial-Mehrertrag', fmt(S.bifi, 1) + ' % (Albedo ' + fmt(S.albedo, 2) + ')']);
-  const tl = (1 - (1 - S.lossShade / 100) * (1 - S.lossSoil / 100) * (1 - S.lossDc / 100) * (S.invEff / 100) * (1 - S.lossAc / 100) * (S.avail / 100)) * 100;
-  plant.push(['Systemverluste gesamt', fmt(tl, 1) + ' %'], ['Investition', eur(ECON.capex)]);
+  const tl = S.lossMode === 'pvgis' ? S.sysLoss : (1 - (1 - S.lossSoil / 100) * (1 - S.lossDc / 100) * (S.invEff / 100) * (1 - S.lossAc / 100) * (S.avail / 100)) * 100;
+  plant.push(['Systemverluste', fmt(tl, 1) + ' %' + (S.lossMode === 'pvgis' ? ' (wie PVGIS)' : '')]);
+  if (S.lossShade > 0) plant.push(['Nahverschattung', fmt(S.lossShade, 1) + ' %']);
+  plant.push(['Berghorizont', SIM.horizon ? 'automatisch, −' + fmt(SIM.horLoss * 100, 1) + ' %' : 'nicht berücksichtigt'], ['Investition', eur(ECON.capex)]);
   kv($('#rPlant'), plant);
 
   const kp = [
@@ -686,7 +766,10 @@ function renderReport() {
     `Einfallswinkelverluste (ASHRAE, b₀ = 0,05), Modultemperatur nach Faiman/PVsyst (U = ${MONTAGE[S.montage].U} W/m²K), lineare Temperaturkorrektur.` + (SIM.clipLoss > 1 ? ` Wechselrichter-Begrenzung kostet ca. ${fmt(SIM.clipLoss)} kWh/a.` : ''),
     `Strompreise: PUN bzw. PUN Index GME (Gestore dei Mercati Energetici), Monatsmittel. Für Jahre ohne Monatswerte wird das Jahresmittel verwendet.`,
     `Der PV-Profilfaktor bildet ab, dass PV-Strom überwiegend in Stunden mit niedrigeren Preisen verkauft wird. Eigenverbrauchte Energie wird mit dem Bezugspreis bewertet (Steigerung ${fmt(S.retailEsc, 1)} %/a), Betriebskosten steigen mit ${fmt(S.opexEsc, 1)} %/a.`,
-    `Horizontabschattung durch Berge oder Gebäude ist nicht automatisch enthalten. Sie wird über den Wert „Verschattung“ (aktuell ${fmt(S.lossShade, 1)} %) berücksichtigt.`,
+    SIM.horizon
+      ? `Berghorizont: aus dem Copernicus-Höhenmodell (90 m) über Open-Meteo in 36 Richtungen bis 30 km Entfernung berechnet. Steht die Sonne unter dem Horizont, entfällt die Direktstrahlung. Ertragsverlust durch den Horizont: ${fmt(SIM.horLoss * 100, 1)} %. Nahverschattung durch Gebäude oder Bäume: ${fmt(S.lossShade, 1)} %.`
+      : `Der Berghorizont ist nicht berücksichtigt. Verschattung wird nur über den Wert „Nahverschattung“ (${fmt(S.lossShade, 1)} %) abgebildet.`,
+    S.lossMode === 'pvgis' ? `Verlustmodell wie PVGIS: ${fmt(S.sysLoss, 1)} % Systemverluste (Kabel, Wechselrichter, Verschmutzung usw.); Temperatur- und Reflexionsverluste werden zusätzlich stündlich berechnet.` : 'Verlustmodell detailliert: Verschmutzung, DC-Verluste, Wechselrichter, AC-Verluste und Verfügbarkeit einzeln.',
     `Alle Angaben sind Schätzungen ohne Gewähr. Tatsächliche Erträge hängen von Wetter, Verschattung, Komponenten und Betrieb ab; künftige Strompreise sind unsicher. Steuern, Förderungen und Finanzierung sind nicht berücksichtigt.`
   ].map(t => `<li>${t}</li>`).join('');
 
@@ -704,7 +787,7 @@ function chartsToImages() {
     if (!ch) continue;
     const box = ch.canvas.parentElement;
     const narrow = box.classList.contains('small');
-    const w = narrow ? 440 : 720, h = narrow ? 300 : 240;
+    const w = narrow ? 440 : 720, h = narrow ? 300 : box.classList.contains('hor') ? 210 : 240;
     const off = document.createElement('canvas');
     off.width = w * 3; off.height = h * 3;
     off.style.width = w + 'px'; off.style.height = h + 'px';
@@ -728,7 +811,8 @@ function renderLocTable() {
     ['Koordinaten', `${fmt(SIM.lat, 5)}° N, ${fmt(SIM.lon, 5)}° O`],
     ['Höhe', LOC.elevation != null ? fmt(LOC.elevation) + ' m ü. M.' : '–'],
     ['Marktzone', LOC.zone || '–'],
-    ['Globalstrahlung', fmt(SIM.G) + ' kWh/m²·a']
+    ['Globalstrahlung', fmt(SIM.G) + ' kWh/m²·a'],
+    ['Horizontverlust', SIM.horizon ? fmt(SIM.horLoss * 100, 1) + ' % (Berge, automatisch)' : 'nicht berechnet']
   ]);
 }
 function azText(a) {
@@ -825,6 +909,39 @@ function renderCharts() {
       datasets: [{ type: 'bar', label: 'PUN Jahresmittel', data: allYears.map(y => y <= Math.max(...histYears) ? yearAvg(y) : null), backgroundColor: col('--muted') + '66', borderRadius: 3 }, ...scenDs]
     }, options: o4
   });
+
+  // Horizont und Sonnenbahn
+  $('#rHorSec').hidden = !SIM.horizon;
+  if (SIM.horizon) {
+    const toApp = c => { let a = c - 180; if (a > 180) a -= 360; if (a < -180) a += 360; return a; };
+    const horPts = [];
+    for (let a = -180; a <= 180; a += 5) horPts.push({ x: a, y: horAt(SIM.horizon, a + 180) });
+    const path = (mon, day) => {
+      const pts = [], yr = new Date().getFullYear();
+      for (let t = 0; t < 1440; t += 10) {
+        const s = sun(Date.UTC(yr, mon, day, 0, t), SIM.lat, SIM.lon);
+        if (s.u > 0) pts.push({ x: toApp(Math.atan2(s.e, s.n) / D2R), y: Math.asin(s.u) / D2R });
+      }
+      return pts.sort((a, b) => a.x - b.x);
+    };
+    const dirLbl = { '-180': 'N', '-135': 'NO', '-90': 'O', '-45': 'SO', '0': 'S', '45': 'SW', '90': 'W', '135': 'NW', '180': 'N' };
+    const o6 = baseOpts();
+    o6.interaction = { mode: 'nearest', intersect: false };
+    o6.scales.x = { type: 'linear', min: -180, max: 180, grid: { color: col('--line') }, ticks: { stepSize: 45, color: col('--muted'), font: { size: 10 }, callback: v => dirLbl[String(v)] ?? '' } };
+    o6.scales.y.min = 0; o6.scales.y.suggestedMax = 70; o6.scales.y.title.text = 'Höhe °';
+    o6.plugins.tooltip.callbacks.label = c => `${c.dataset.label}: ${fmt(c.parsed.y, 1)}° bei Azimut ${fmt(c.parsed.x)}°`;
+    mkChart('cHorizon', {
+      type: 'line',
+      data: { datasets: [
+        { label: 'Horizont (Berge)', data: horPts, borderColor: col('--gray'), backgroundColor: col('--gray') + '66', fill: 'origin', pointRadius: 0, borderWidth: 1.5, tension: .2, order: 3 },
+        { label: 'Sonnenbahn 21. Juni', data: path(5, 21), borderColor: col('--sun-dark'), backgroundColor: col('--sun-dark'), pointRadius: 0, borderWidth: 2.5, order: 1 },
+        { label: 'Sonnenbahn 21. März/Sept.', data: path(2, 20), borderColor: col('--blue'), backgroundColor: col('--blue'), pointRadius: 0, borderWidth: 2, order: 1 },
+        { label: 'Sonnenbahn 21. Dezember', data: path(11, 21), borderColor: col('--cell'), backgroundColor: col('--cell'), pointRadius: 0, borderWidth: 2, order: 1 }
+      ] }, options: o6
+    });
+    const maxH = Math.max(...SIM.horizon);
+    $('#rHorNote').textContent = `Graue Fläche: Geländehorizont aus dem Höhenmodell (höchster Punkt ${fmt(maxH, 1)}°). Wo die Sonnenbahn unter der grauen Fläche liegt, steht die Sonne hinter dem Berg. Ertragsverlust durch den Horizont: ${fmt(SIM.horLoss * 100, 1)} %.`;
+  }
 
   // Kumulierter Cashflow
   const o5 = baseOpts(); o5.scales.y.title.text = '€';

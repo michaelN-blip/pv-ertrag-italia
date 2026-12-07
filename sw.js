@@ -1,5 +1,5 @@
 /* Service Worker: App offline verfügbar machen (Wetter-/Kartendaten brauchen Internet) */
-const CACHE = 'pv-ertrag-v3';
+const CACHE = 'pv-ertrag-v4';
 const SHELL = [
   './', './index.html', './app.css', './app.js', './prices.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/soletec-logo.svg', './icons/icon-512.png', './icons/apple-touch-icon.png',

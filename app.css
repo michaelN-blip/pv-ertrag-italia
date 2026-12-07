@@ -183,6 +183,7 @@ details.more summary { cursor: pointer; font-weight: 700; font-size: .9rem; marg
 
 .chart-box { position: relative; height: 280px; }
 .chart-box.small { height: 240px; }
+.chart-box.hor { height: 230px; }
 .chart-img { display: none; }
 .data-table { width: 100%; border-collapse: collapse; font-size: .8rem; font-variant-numeric: tabular-nums; margin-top: 10px; }
 .data-table th, .data-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }

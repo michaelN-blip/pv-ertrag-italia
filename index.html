@@ -103,16 +103,24 @@
         <label>Bifazial-Mehrertrag (%)<input data-k="bifi" type="number" step="0.5" min="0" max="25" inputmode="decimal"></label>
         <label>Albedo Boden<input data-k="albedo" type="number" step="0.01" min="0" max="0.9" inputmode="decimal"></label>
       </div>
-      <details class="more">
-        <summary>Verluste &amp; Wetterdaten</summary>
+      <details class="more" open>
+        <summary>Verluste, Horizont &amp; Wetterdaten</summary>
         <div class="fields">
-          <label>Verschattung (%)<input data-k="lossShade" type="number" step="0.5" min="0" max="50" inputmode="decimal"></label>
-          <label>Verschmutzung / Schnee (%)<input data-k="lossSoil" type="number" step="0.5" min="0" max="30" inputmode="decimal"></label>
-          <label>DC-Verluste, Mismatch (%)<input data-k="lossDc" type="number" step="0.5" min="0" max="30" inputmode="decimal"></label>
-          <label>WR-Wirkungsgrad (%)<input data-k="invEff" type="number" step="0.1" min="80" max="100" inputmode="decimal"></label>
-          <label>AC-/Trafoverluste (%)<input data-k="lossAc" type="number" step="0.5" min="0" max="20" inputmode="decimal"></label>
-          <label>Verfügbarkeit (%)<input data-k="avail" type="number" step="0.5" min="50" max="100" inputmode="decimal"></label>
-          <label>Wetterjahre von<input data-k="wFrom" type="number" step="1" min="2000" inputmode="numeric"></label>
+          <label class="span2">Verlustmodell
+            <select data-k="lossMode" id="lossMode">
+              <option value="pvgis">Wie PVGIS: Systemverluste in %</option>
+              <option value="detail">Detailliert: Einzelverluste</option>
+            </select>
+          </label>
+          <label class="lm-pvgis">Systemverluste (%)<input data-k="sysLoss" type="number" step="0.5" min="0" max="50" inputmode="decimal"><small>PVGIS-Standard: 14 %</small></label>
+          <label class="lm-detail">Verschmutzung / Schnee (%)<input data-k="lossSoil" type="number" step="0.5" min="0" max="30" inputmode="decimal"></label>
+          <label class="lm-detail">DC-Verluste, Mismatch (%)<input data-k="lossDc" type="number" step="0.5" min="0" max="30" inputmode="decimal"></label>
+          <label class="lm-detail">WR-Wirkungsgrad (%)<input data-k="invEff" type="number" step="0.1" min="80" max="100" inputmode="decimal"></label>
+          <label class="lm-detail">AC-/Trafoverluste (%)<input data-k="lossAc" type="number" step="0.5" min="0" max="20" inputmode="decimal"></label>
+          <label class="lm-detail">Verfügbarkeit (%)<input data-k="avail" type="number" step="0.5" min="50" max="100" inputmode="decimal"></label>
+          <label>Nahverschattung (%)<input data-k="lossShade" type="number" step="0.5" min="0" max="50" inputmode="decimal"><small>Bäume, Gebäude, Kamine – nicht die Berge</small></label>
+          <label class="check span2"><input data-k="horizon" type="checkbox"> Berghorizont automatisch aus Geländedaten berechnen</label>
+          <label>Wetterjahre von<input data-k="wFrom" type="number" step="1" min="2000" inputmode="numeric"><small>PVGIS: 2005–2023</small></label>
           <label>Wetterjahre bis<input data-k="wTo" type="number" step="1" min="2000" inputmode="numeric"></label>
         </div>
       </details>
@@ -258,6 +266,12 @@
       <h2>Monatlicher Ertrag</h2>
       <div class="chart-box"><canvas id="cMonthly"></canvas></div>
       <div class="table-scroll"><table class="data-table" id="rMonthTable"></table></div>
+    </section>
+
+    <section class="r-sec" id="rHorSec" hidden>
+      <h2>Horizont und Sonnenbahn</h2>
+      <div class="chart-box hor"><canvas id="cHorizon"></canvas></div>
+      <p class="note" id="rHorNote"></p>
     </section>
 
     <section class="r-sec r-two">
