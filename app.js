@@ -19,7 +19,7 @@ const lastFullYear = new Date().getFullYear() - 1;
 const DEFAULTS = {
   name: 'Beispielanlage Bozen', lat: 46.49835, lon: 11.35476,
   kwp: 100, acKw: 90, mount: 'fixed', tilt: 30, azim: 0,
-  axisAz: 0, maxRot: 55, backtrack: true, gcr: 0.4,
+  axisAz: 0, maxRot: 55, backtrack: true, gcr: 0.4, trkWidth: 2.38, trkPitch: 5.95,
   montage: 'open', gamma: -0.30, bifi: 0, albedo: 0.2,
   lossMode: 'pvgis', sysLoss: 14, horizon: true,
   lossShade: 0, lossSoil: 2, lossDc: 3, invEff: 97.5, lossAc: 1, avail: 99,
@@ -45,6 +45,7 @@ function normalize(st) {
   s.ownMonthly = [...s.ownMonthly];
   if (!Array.isArray(st.arrays) || !st.arrays.length) s.arrays = [{ name: 'Dachfläche 1', kwp: s.kwp, tilt: s.tilt, azim: s.azim }];
   if (!st.lossMode) { s.lossMode = 'pvgis'; s.sysLoss = 14; s.horizon = true; s.wFrom = 2005; s.wTo = 2023; }
+  if (st.trkPitch == null && s.gcr > 0) s.trkPitch = +(s.trkWidth / s.gcr).toFixed(2);
   s.arrays = s.arrays.map(a => ({ name: a.name || '', kwp: +a.kwp || 0, tilt: +a.tilt || 0, azim: +a.azim || 0 }));
   return s;
 }
@@ -118,6 +119,11 @@ function buildArrays() {
   });
   updateArraySum();
 }
+function updateGcrGap() {
+  const el = $('#gcrGap'); if (!el) return;
+  const gap = S.trkPitch - S.trkWidth;
+  el.textContent = gap > 0 ? `Freier Gang zwischen den Reihen (Tracker waagrecht): ${fmt(gap, 2)} m` : 'Reihenabstand muss größer als die Modulbreite sein';
+}
 function updateArraySum() {
   const el = $('#arraySum'); if (!el) return;
   el.textContent = `Summe ${fmt(totalKwp(), 1)} kWp`;
@@ -131,6 +137,7 @@ function writeInputs() {
     else el.value = S[k];
   });
   $$('#ownMonthly input').forEach((el, i) => { el.value = S.ownMonthly[i]; });
+  updateGcrGap();
   updateVisibility();
 }
 function updateVisibility() {
@@ -673,6 +680,7 @@ function renderReport() {
   if (S.mount === 'fixed' && surfs.length === 1) plant.push(['Neigung / Azimut', `${fmt(surfs[0].tilt)}° / ${surfs[0].azim > 0 ? '+' : ''}${fmt(surfs[0].azim)}° ${azText(surfs[0].azim)}`]);
   if (S.mount === 'fixed' && surfs.length > 1) plant.push(['Dachflächen', surfs.map(a => `${fmt(a.kwp, 1)} kWp ${dirText(a.azim)}`).join(' · ')]);
   if (S.mount === 'sat') plant.push(['Achse / Drehwinkel', `${fmt(S.axisAz)}° / ±${fmt(S.maxRot)}°${S.backtrack ? ', Backtracking (GCR ' + fmt(S.gcr, 2) + ')' : ''}`]);
+  if (S.mount === 'sat') plant.push(['Modulbreite / Reihenabstand', `${fmt(S.trkWidth, 2)} m / ${fmt(S.trkPitch, 2)} m`]);
   plant.push(['Montage', MONTAGE[S.montage].label], ['Temp.-Koeffizient', fmt(S.gamma, 2) + ' %/K']);
   if (S.bifi > 0) plant.push(['Bifazial-Mehrertrag', fmt(S.bifi, 1) + ' % (Albedo ' + fmt(S.albedo, 2) + ')']);
   const tl = S.lossMode === 'pvgis' ? S.sysLoss : (1 - (1 - S.lossSoil / 100) * (1 - S.lossDc / 100) * (S.invEff / 100) * (1 - S.lossAc / 100) * (S.avail / 100)) * 100;
@@ -1025,6 +1033,15 @@ function init() {
     readInputs(); saveCurrent(); updateVisibility(); drawOrientation();
     if (el.closest('details') && el.closest('details').querySelector('summary').textContent.startsWith('Wirtschaft')) recalcEconomics();
   }));
+  // GCR-Rechner: Modulbreite / Reihenabstand <-> Belegungsgrad
+  const gcrSync = src => {
+    if (src === 'gcr') { if (S.gcr > 0 && S.trkWidth > 0) S.trkPitch = +(S.trkWidth / S.gcr).toFixed(2); }
+    else if (S.trkWidth > 0 && S.trkPitch > 0) S.gcr = +Math.min(0.9, S.trkWidth / S.trkPitch).toFixed(3);
+    $('[data-k=gcr]').value = S.gcr; $('[data-k=trkPitch]').value = S.trkPitch;
+    updateGcrGap(); saveCurrent();
+  };
+  ['trkWidth', 'trkPitch', 'gcr'].forEach(k => $(`[data-k=${k}]`).addEventListener('change', () => gcrSync(k)));
+  updateGcrGap();
   $$('#view-preise [data-k], #ownMonthly input').forEach(el => el.addEventListener('change', () => { readInputs(); updateVisibility(); recalcEconomics(); }));
   $('#resetPrices').addEventListener('click', () => {
     PRICES = JSON.parse(JSON.stringify(window.GME_PUN_MONTHLY)); store.set('pv.prices', PRICES);

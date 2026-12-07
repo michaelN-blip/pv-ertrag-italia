@@ -1,5 +1,5 @@
-/* Service Worker: App offline verfügbar machen (Wetter-/Kartendaten brauchen Internet) */
-const CACHE = 'pv-ertrag-v4';
+﻿/* Service Worker: App offline verfÃ¼gbar machen (Wetter-/Kartendaten brauchen Internet) */
+const CACHE = 'pv-ertrag-v5';
 const SHELL = [
   './', './index.html', './app.css', './app.js', './prices.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/soletec-logo.svg', './icons/icon-512.png', './icons/apple-touch-icon.png',
@@ -17,7 +17,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET') return;
-  // Eigene Dateien: erst Netz (für Updates), sonst Cache
+  // Eigene Dateien: erst Netz (fÃ¼r Updates), sonst Cache
   if (url.origin === location.origin) {
     e.respondWith(fetch(e.request).then(r => {
       const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); return r;
