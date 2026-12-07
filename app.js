@@ -88,6 +88,8 @@ function readInputs() {
     else if (el.type === 'number' || typeof DEFAULTS[k] === 'number') { const v = parseFloat(el.value); S[k] = isFinite(v) ? v : DEFAULTS[k]; }
     else S[k] = el.value;
   });
+  // Temperaturkoeffizient ist immer negativ (falls ohne Minus eingegeben)
+  if (S.gamma > 0) { S.gamma = -S.gamma; const gi = $('[data-k=gamma]'); if (gi) gi.value = S.gamma; }
   $$('#ownMonthly input').forEach((el, i) => { const v = parseFloat(el.value); S.ownMonthly[i] = isFinite(v) ? v : 0; });
   $$('#arrayList .arr-row').forEach((row, i) => {
     const a = S.arrays[i]; if (!a) return;
@@ -165,7 +167,7 @@ function buildArrays() {
       <label class="arr-name">Bezeichnung<input data-a="name" id="arr-name-${i}" type="text" value="${String(a.name).replace(/"/g, '&quot;')}"></label>
       <label>kWp<input data-a="kwp" id="arr-kwp-${i}" type="number" step="0.1" min="0" inputmode="decimal" value="${a.kwp}"></label>
       <label>Neigung °<input data-a="tilt" id="arr-tilt-${i}" type="number" step="1" min="0" max="90" inputmode="decimal" value="${a.tilt}"></label>
-      <label>Azimut °<input data-a="azim" id="arr-azim-${i}" type="number" step="1" min="-180" max="180" inputmode="decimal" value="${a.azim}"></label>
+      <label>Azimut °<input data-a="azim" id="arr-azim-${i}" type="number" step="1" min="-180" max="180" value="${a.azim}"></label>
       <button type="button" class="arr-del" title="Fläche entfernen" aria-label="Fläche entfernen" ${S.arrays.length < 2 ? 'disabled' : ''}>×</button>
       <div class="arr-dir">${dirText(a.azim)} · ${fmt(a.tilt)}° geneigt</div>`;
     row.querySelector('.arr-del').addEventListener('click', () => {

@@ -57,8 +57,8 @@
       <ul class="search-results" id="searchResults" hidden></ul>
       <div id="map"></div>
       <div class="row3">
-        <label>Breitengrad (°N)<input id="lat" data-k="lat" type="number" step="0.00001" inputmode="decimal"></label>
-        <label>Längengrad (°O)<input id="lon" data-k="lon" type="number" step="0.00001" inputmode="decimal"></label>
+        <label>Breitengrad (°N)<input id="lat" data-k="lat" type="number" step="0.00001"></label>
+        <label>Längengrad (°O)<input id="lon" data-k="lon" type="number" step="0.00001"></label>
         <div class="loc-info"><span id="locName">–</span><span id="locZone" class="pill">–</span></div>
       </div>
     </div>
@@ -88,7 +88,7 @@
         </div>
         <label class="m-trk">Leistung DC (kWp)<input data-k="kwp" type="number" step="0.1" min="0.1" inputmode="decimal"></label>
         <label>Wechselrichter AC (kW)<input data-k="acKw" type="number" step="0.1" min="0.1" inputmode="decimal"><small>DC/AC-Verhältnis: <b id="dcac">–</b></small></label>
-        <label class="m-sat">Achsausrichtung (°)<input data-k="axisAz" type="number" step="1" min="-90" max="90" inputmode="decimal"><small>0 = Nord-Süd-Achse</small></label>
+        <label class="m-sat">Achsausrichtung (°)<input data-k="axisAz" type="number" step="1" min="-90" max="90"><small>0 = Nord-Süd-Achse</small></label>
         <label class="m-sat">Max. Drehwinkel (± °)<input data-k="maxRot" type="number" step="1" min="10" max="90" inputmode="decimal"></label>
         <label class="m-sat">Modulbreite quer zur Achse (m)<input data-k="trkWidth" type="number" step="0.01" min="0.5" max="10" inputmode="decimal"><small>1 Modul hochkant (1P) ≈ 2,3–2,5 m · 2 Module (2P) ≈ 4,7–5 m</small></label>
         <label class="m-sat">Reihenabstand Achse–Achse (m)<input data-k="trkPitch" type="number" step="0.05" min="1" max="40" inputmode="decimal"><small id="gcrGap">Freier Gang: –</small></label>
@@ -111,7 +111,7 @@
           </select>
           <small id="techInfo"></small>
         </label>
-        <label class="tc-custom">Temp.-Koeffizient Pmax (%/K)<input data-k="gamma" type="number" step="0.01" inputmode="decimal"><small>Datenblatt: „Temperature Coefficient of Pmax“</small></label>
+        <label class="tc-custom">Temp.-Koeffizient Pmax (%/K)<input data-k="gamma" type="number" step="0.01"><small>Datenblatt: „Temperature Coefficient of Pmax“</small></label>
         <label class="tc-custom tc-bif">Bifazialität (%)<input data-k="bifFactor" type="number" step="1" min="0" max="100" inputmode="decimal"><small>Datenblatt: „Bifaciality“, meist 70–85 %</small></label>
         <label>Modulart
           <select data-k="bifType">
@@ -180,15 +180,15 @@
           <label>Betrachtungsdauer (Jahre)<input data-k="life" type="number" step="1" min="5" max="40" inputmode="numeric"></label>
           <label>Investition (€/kWp)<input data-k="capexKwp" type="number" step="10" min="0" inputmode="decimal"></label>
           <label>Betriebskosten (€/kWp·a)<input data-k="opexKwp" type="number" step="1" min="0" inputmode="decimal"></label>
-          <label>Kostensteigerung (%/a)<input data-k="opexEsc" type="number" step="0.1" inputmode="decimal"></label>
-          <label>Diskontsatz (%)<input data-k="disc" type="number" step="0.1" inputmode="decimal"></label>
+          <label>Kostensteigerung (%/a)<input data-k="opexEsc" type="number" step="0.1"></label>
+          <label>Diskontsatz (%)<input data-k="disc" type="number" step="0.1"></label>
           <label>Degradation (%/a)<input data-k="deg" type="number" step="0.05" min="0" max="3" inputmode="decimal"></label>
           <label>Anfangsdegradation Jahr 1 (%)<input data-k="lid" type="number" step="0.1" min="0" max="5" inputmode="decimal"></label>
           <label>WR-Tausch (€/kWp)<input data-k="invRepl" type="number" step="5" min="0" inputmode="decimal"></label>
           <label>WR-Tausch im Jahr<input data-k="invReplYear" type="number" step="1" min="0" inputmode="numeric"></label>
           <label>Eigenverbrauch (%)<input data-k="selfShare" type="number" step="1" min="0" max="100" inputmode="decimal"></label>
           <label>Bezugspreis (€/kWh)<input data-k="retail" type="number" step="0.01" min="0" inputmode="decimal"><small>Strompreis, den der Eigenverbrauch ersetzt</small></label>
-          <label>Bezugspreis-Steigerung (%/a)<input data-k="retailEsc" type="number" step="0.1" inputmode="decimal"></label>
+          <label>Bezugspreis-Steigerung (%/a)<input data-k="retailEsc" type="number" step="0.1"></label>
         </div>
       </details>
       <div class="actions">
@@ -212,7 +212,7 @@
           </select>
         </label>
         <label class="own-flat">Verkaufspreis (€/MWh)<input data-k="ownFlat" type="number" step="1" min="0" inputmode="decimal"></label>
-        <label>Preisänderung (%/a)<input data-k="ownEsc" type="number" step="0.1" inputmode="decimal"></label>
+        <label>Preisänderung (%/a)<input data-k="ownEsc" type="number" step="0.1"></label>
       </div>
       <div class="own-monthly month-grid" id="ownMonthly"></div>
       <p class="note">Diese Preise gelten direkt als Erlös je verkaufter MWh. Profilfaktor und Zonenkorrektur werden nicht angewendet.</p>
@@ -223,7 +223,7 @@
       <div class="fields">
         <label>Von Jahr<select data-k="histFrom" id="histFrom"></select></label>
         <label>Bis Jahr<select data-k="histTo" id="histTo"></select></label>
-        <label class="span2">Preisänderung (%/a)<input data-k="histEsc" type="number" step="0.1" inputmode="decimal"></label>
+        <label class="span2">Preisänderung (%/a)<input data-k="histEsc" type="number" step="0.1"></label>
       </div>
       <div class="hist-out" id="histOut"></div>
       <p class="note">Mittelwert des PUN Index GME je Kalendermonat über die gewählten Jahre. Die Monate werden mit dem PV-Ertrag gewichtet.</p>
@@ -241,7 +241,7 @@
       </table>
       <div class="fields">
         <label>Übergang (Jahre)<input data-k="fYears" type="number" step="1" min="1" max="30" inputmode="numeric"></label>
-        <label>Inflation (%/a)<input data-k="fInfl" type="number" step="0.1" inputmode="decimal"></label>
+        <label>Inflation (%/a)<input data-k="fInfl" type="number" step="0.1"></label>
       </div>
       <p class="note">Der Preis läuft linear vom Startwert zum langfristigen Niveau und wird mit der Inflation fortgeschrieben. Die Monatsverteilung folgt dem Mittel 2019–2025. Das sind Annahmen und keine Prognose des GME.</p>
     </div>
@@ -253,7 +253,7 @@
       <div class="fields">
         <label>PV-Profilfaktor<input data-k="capture" type="number" step="0.01" min="0.3" max="1.2" inputmode="decimal"><small>Erlös der PV-Stunden ÷ Monatsmittel PUN</small></label>
         <label>Rückgang Profilfaktor (Pkt./a)<input data-k="captureDecl" type="number" step="0.001" min="0" max="0.05" inputmode="decimal"></label>
-        <label>Zonenkorrektur (%)<input data-k="zoneAdj" type="number" step="0.5" inputmode="decimal"><small>Zonenpreis gegenüber PUN</small></label>
+        <label>Zonenkorrektur (%)<input data-k="zoneAdj" type="number" step="0.5"><small>Zonenpreis gegenüber PUN</small></label>
         <label>Vermarktungskosten (€/MWh)<input data-k="fee" type="number" step="0.5" min="0" inputmode="decimal"></label>
         <label class="span2">Hauptvariante für Diagramme
           <select data-k="mainScen" id="mainScen">
