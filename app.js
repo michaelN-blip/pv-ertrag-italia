@@ -21,6 +21,7 @@ const DEFAULTS = {
   kwp: 100, acKw: 90, mount: 'fixed', tilt: 30, azim: 0,
   axisAz: 0, maxRot: 55, backtrack: true, gcr: 0.4, trkWidth: 2.38, trkPitch: 5.95,
   montage: 'open', gamma: -0.30, bifi: 0, albedo: 0.2,
+  cellTech: 'topcon', bifFactor: 75,
   bifType: 'mono', groundType: 'grass', bifSetup: 'field', bifHeight: 1.0, bifGcr: 0.45,
   lossMode: 'pvgis', sysLoss: 14, horizon: true,
   lossShade: 0, lossSoil: 2, lossDc: 3, invEff: 97.5, lossAc: 1, avail: 99,
@@ -49,6 +50,11 @@ function normalize(st) {
   if (st.bifType == null) {
     s.bifType = st.bifi > 0 ? 'manual' : 'mono';
     s.groundType = (st.albedo == null || +st.albedo === 0.2) ? 'grass' : 'custom';
+  }
+  if (st.cellTech == null) {
+    // ältere Stände: Technologie aus dem früheren Modultyp bzw. Temperaturkoeffizienten ableiten
+    if (['perc', 'topcon', 'hjt'].includes(s.bifType)) { s.cellTech = s.bifType; s.bifType = 'bifi'; }
+    else s.cellTech = (st.gamma == null || +st.gamma === -0.30) ? 'topcon' : 'custom';
   }
   if (st.trkPitch == null && s.gcr > 0) s.trkPitch = +(s.trkWidth / s.gcr).toFixed(2);
   s.arrays = s.arrays.map(a => ({ name: a.name || '', kwp: +a.kwp || 0, tilt: +a.tilt || 0, azim: +a.azim || 0 }));
@@ -105,7 +111,13 @@ const GROUND = {
   tiles: ['Ziegeldach', 0.20], metal: ['Blech- / Sandwichdach', 0.35], bitumen: ['Bitumen / Dachpappe', 0.10],
   roofGravel: ['Flachdach mit Kies', 0.25], membrane: ['Helle Dachfolie', 0.55], custom: ['Eigener Wert', null]
 };
-const BIF_TYPE = { mono: ['Monofazial', 0], perc: ['Bifazial PERC', 0.70], topcon: ['Bifazial TOPCon', 0.80], hjt: ['Bifazial HJT', 0.85], manual: ['Bifazial', null] };
+/* Zelltechnologie: [Bezeichnung, Temp.-Koeffizient Pmax %/K, Bifazialität %] – typische Datenblattwerte */
+const CELL = {
+  perc: ['PERC', -0.35, 70], topcon: ['TOPCon', -0.30, 80], hjt: ['HJT / Heterojunction', -0.25, 85],
+  cdte: ['Dünnschicht CdTe', -0.28, 0], custom: ['Eigene Werte (Datenblatt)', null, null]
+};
+const BIF_TYPE = { mono: 'Monofazial', bifi: 'Bifazial', manual: 'Bifazial' };
+const cellBifaciality = () => { const c = CELL[S.cellTech] || CELL.topcon; return (c[2] != null ? c[2] : S.bifFactor) / 100; };
 const BIF_SETUP = { roofFlush: { h: 0.12, gcr: 0.9 }, flatRack: { h: 0.3, gcr: 0.6 }, field: { h: 0.8, gcr: 0.45 }, agri: { h: 2.5, gcr: 0.3 } };
 /* Rückseiten-Sichtfaktor (vereinfachtes Modell, kalibriert an veröffentlichten Messwerten):
    höher über dem Boden und weitere Reihen -> mehr reflektiertes Licht auf der Rückseite */
@@ -117,13 +129,19 @@ function bifView() {
 function deriveBifacial() {
   const g = GROUND[S.groundType];
   if (g && g[1] != null) { S.albedo = g[1]; const a = $('[data-k=albedo]'); if (a) a.value = S.albedo; }
-  const t = BIF_TYPE[S.bifType] || BIF_TYPE.mono;
+  // Zelltechnologie -> Temperaturkoeffizient
+  const c = CELL[S.cellTech] || CELL.topcon;
+  if (c[1] != null) { S.gamma = c[1]; const gi = $('[data-k=gamma]'); if (gi) gi.value = S.gamma; }
+  const ti = $('#techInfo');
+  if (ti) ti.textContent = c[1] != null ? `Temp.-Koeffizient ${fmt(c[1], 2)} %/K` + (c[2] ? ` · Bifazialität ${fmt(c[2])} %` : '') : '';
   if (S.bifType === 'mono') S.bifi = 0;
-  else if (t[1] != null) {
-    const v = bifView();
-    S.bifi = +(t[1] * S.albedo * v.vf * 100).toFixed(1);
+  else if (S.bifType === 'bifi') {
+    const v = bifView(), phi = cellBifaciality();
+    S.bifi = +(phi * S.albedo * v.vf * 100).toFixed(1);
     const r = $('#bifResult');
-    if (r) r.innerHTML = `Berechnet: Bifazial-Mehrertrag <b>${fmt(S.bifi, 1)} %</b> = Bifazialität ${fmt(t[1] * 100)} % × Albedo ${fmt(S.albedo, 2)} × Rückseiten-Faktor ${fmt(v.vf, 2)} (Höhe ${fmt(v.h, 2)} m, GCR ${fmt(v.gcr, 2)})`;
+    if (r) r.innerHTML = phi > 0
+      ? `Berechnet: Bifazial-Mehrertrag <b>${fmt(S.bifi, 1)} %</b> = Bifazialität ${fmt(phi * 100)} % × Albedo ${fmt(S.albedo, 2)} × Rückseiten-Faktor ${fmt(v.vf, 2)} (Höhe ${fmt(v.h, 2)} m, GCR ${fmt(v.gcr, 2)})`
+      : `Dünnschicht-Module (CdTe) sind nicht bifazial – Mehrertrag <b>0 %</b>.`;
   }
   const b = $('[data-k=bifi]'); if (b && S.bifType !== 'manual') b.value = S.bifi;
   const info = $('#albedoInfo');
@@ -188,7 +206,8 @@ function updateVisibility() {
   $$('.m-sat').forEach(e => e.hidden = m !== 'sat');
   $$('.m-trk').forEach(e => e.hidden = m === 'fixed');
   $$('.lm-pvgis').forEach(e => e.hidden = S.lossMode !== 'pvgis');
-  const bAuto = ['perc', 'topcon', 'hjt'].includes(S.bifType);
+  const bAuto = S.bifType === 'bifi';
+  $$('.tc-custom').forEach(e => e.hidden = S.cellTech !== 'custom' || (e.classList.contains('tc-bif') && S.bifType !== 'bifi'));
   $$('.bf-auto').forEach(e => e.hidden = !bAuto || (e.classList.contains('bf-fixed') && m !== 'fixed'));
   $$('.bf-man').forEach(e => e.hidden = S.bifType !== 'manual');
   $$('.bf-custom').forEach(e => e.hidden = S.groundType !== 'custom');
@@ -728,13 +747,15 @@ function renderReport() {
   if (S.mount === 'fixed' && surfs.length > 1) plant.push(['Dachflächen', surfs.map(a => `${fmt(a.kwp, 1)} kWp ${dirText(a.azim)}`).join(' · ')]);
   if (S.mount === 'sat') plant.push(['Achse / Drehwinkel', `${fmt(S.axisAz)}° / ±${fmt(S.maxRot)}°${S.backtrack ? ', Backtracking (GCR ' + fmt(S.gcr, 2) + ')' : ''}`]);
   if (S.mount === 'sat') plant.push(['Modulbreite / Reihenabstand', `${fmt(S.trkWidth, 2)} m / ${fmt(S.trkPitch, 2)} m`]);
-  plant.push(['Montage', MONTAGE[S.montage].label], ['Temp.-Koeffizient', fmt(S.gamma, 2) + ' %/K']);
+  const cellName = S.cellTech === 'custom' ? 'Module laut Datenblatt' : (CELL[S.cellTech] || CELL.topcon)[0];
+  plant.push(['Montage', MONTAGE[S.montage].label],
+    ['Module', `${cellName}, ${BIF_TYPE[S.bifType] || 'Monofazial'}`],
+    ['Temp.-Koeffizient', fmt(S.gamma, 2) + ' %/K']);
   plant.push(['Untergrund', `${GROUND[S.groundType] ? GROUND[S.groundType][0] : 'Eigener Wert'} (Albedo ${fmt(S.albedo, 2)})`]);
   if (S.bifType !== 'mono') {
-    const bv = bifView(), auto = S.bifType !== 'manual';
-    plant.push(['Modultyp', (BIF_TYPE[S.bifType] || BIF_TYPE.manual)[0]],
-      ['Bifazial-Mehrertrag', fmt(S.bifi, 1) + ' %' + (auto ? ` (berechnet; Höhe ${fmt(bv.h, 2)} m, GCR ${fmt(bv.gcr, 2)})` : ' (manuell)')]);
-  } else plant.push(['Modultyp', 'Monofazial']);
+    const bv = bifView(), auto = S.bifType === 'bifi';
+    plant.push(['Bifazial-Mehrertrag', fmt(S.bifi, 1) + ' %' + (auto ? ` (berechnet; Bifazialität ${fmt(cellBifaciality() * 100)} %, Höhe ${fmt(bv.h, 2)} m, GCR ${fmt(bv.gcr, 2)})` : ' (manuell)')]);
+  }
   const tl = S.lossMode === 'pvgis' ? S.sysLoss : (1 - (1 - S.lossSoil / 100) * (1 - S.lossDc / 100) * (S.invEff / 100) * (1 - S.lossAc / 100) * (S.avail / 100)) * 100;
   plant.push(['Systemverluste', fmt(tl, 1) + ' %' + (S.lossMode === 'pvgis' ? ' (wie PVGIS)' : '')]);
   if (S.lossShade > 0) plant.push(['Nahverschattung', fmt(S.lossShade, 1) + ' %']);
@@ -823,7 +844,7 @@ function renderReport() {
   $('#rMethod').innerHTML = [
     `Wetterdaten: stündliche Globalstrahlung, Direkt- und Diffusstrahlung sowie Lufttemperatur aus der ERA5-Reanalyse (Copernicus/ECMWF) über Open-Meteo, Mittel der Jahre ${SIM.years.join(', ')}.`,
     `Strahlung auf Modulebene nach Hay-Davies, Sonnenstand stündlich berechnet; Nachführung ${S.mount === 'sat' ? 'mit idealem Tracking-Winkel' + (S.backtrack ? ' und Backtracking' : '') : S.mount === 'dat' ? 'ideal zweiachsig' : 'keine'}.` + (S.mount === 'fixed' && (SIM.surfaces || []).length > 1 ? ` Jede Dachfläche wird mit eigener Neigung und Ausrichtung berechnet; die Leistungen werden stündlich addiert und gemeinsam über den Wechselrichter begrenzt.` : ''),
-    `Einfallswinkelverluste (ASHRAE, b₀ = 0,05), Modultemperatur nach Faiman/PVsyst (U = ${MONTAGE[S.montage].U} W/m²K), lineare Temperaturkorrektur.` + (S.bifType !== 'mono' && S.bifType !== 'manual' ? ` Bifazial-Mehrertrag als Richtwert: Bifazialität × Albedo × Rückseiten-Sichtfaktor (abhängig von Höhe über Boden und Reihenabstand); typische Unsicherheit ±2 Prozentpunkte.` : '') + (SIM.clipLoss > 1 ? ` Wechselrichter-Begrenzung kostet ca. ${fmt(SIM.clipLoss)} kWh/a.` : ''),
+    `Einfallswinkelverluste (ASHRAE, b₀ = 0,05), Modultemperatur nach Faiman/PVsyst (U = ${MONTAGE[S.montage].U} W/m²K), lineare Temperaturkorrektur.` + (S.bifType === 'bifi' ? ` Bifazial-Mehrertrag als Richtwert: Bifazialität × Albedo × Rückseiten-Sichtfaktor (abhängig von Höhe über Boden und Reihenabstand); typische Unsicherheit ±2 Prozentpunkte.` : '') + (SIM.clipLoss > 1 ? ` Wechselrichter-Begrenzung kostet ca. ${fmt(SIM.clipLoss)} kWh/a.` : ''),
     `Strompreise: PUN bzw. PUN Index GME (Gestore dei Mercati Energetici), Monatsmittel. Für Jahre ohne Monatswerte wird das Jahresmittel verwendet.`,
     `Der PV-Profilfaktor bildet ab, dass PV-Strom überwiegend in Stunden mit niedrigeren Preisen verkauft wird. Eigenverbrauchte Energie wird mit dem Bezugspreis bewertet (Steigerung ${fmt(S.retailEsc, 1)} %/a), Betriebskosten steigen mit ${fmt(S.opexEsc, 1)} %/a.`,
     SIM.horizon

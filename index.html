@@ -101,13 +101,22 @@
             <option value="integrated">Dachintegriert</option>
           </select>
         </label>
-        <label>Temp.-Koeffizient Pmax (%/K)<input data-k="gamma" type="number" step="0.01" inputmode="decimal"></label>
-        <label>Modultyp
+        <label>Zelltechnologie
+          <select data-k="cellTech">
+            <option value="perc">PERC (ältere Module)</option>
+            <option value="topcon">TOPCon (heute Standard)</option>
+            <option value="hjt">HJT / Heterojunction</option>
+            <option value="cdte">Dünnschicht CdTe (First Solar)</option>
+            <option value="custom">Eigene Werte laut Datenblatt</option>
+          </select>
+          <small id="techInfo"></small>
+        </label>
+        <label class="tc-custom">Temp.-Koeffizient Pmax (%/K)<input data-k="gamma" type="number" step="0.01" inputmode="decimal"><small>Datenblatt: „Temperature Coefficient of Pmax“</small></label>
+        <label class="tc-custom tc-bif">Bifazialität (%)<input data-k="bifFactor" type="number" step="1" min="0" max="100" inputmode="decimal"><small>Datenblatt: „Bifaciality“, meist 70–85 %</small></label>
+        <label>Modulart
           <select data-k="bifType">
             <option value="mono">Monofazial (nur Vorderseite)</option>
-            <option value="perc">Bifazial PERC (Bifazialität ≈ 70 %)</option>
-            <option value="topcon">Bifazial TOPCon (≈ 80 %)</option>
-            <option value="hjt">Bifazial HJT (≈ 85 %)</option>
+            <option value="bifi">Bifazial – Mehrertrag automatisch</option>
             <option value="manual">Bifazial – Mehrertrag selbst eingeben</option>
           </select>
         </label>
