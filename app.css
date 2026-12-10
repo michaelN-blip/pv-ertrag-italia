@@ -213,7 +213,9 @@ details.more summary { cursor: pointer; font-weight: 700; font-size: .9rem; marg
   .brand-sub { display: none; }
   .brand .logo { height: 34px; padding-right: 12px; }
   .proj { margin-left: 0; width: 100%; }
-  .proj select { flex: 1; max-width: none; }
+  .proj select { flex: 1 1 100%; max-width: none; }
+  .proj { flex-wrap: wrap; }
+  .proj .btn { flex: 1 1 0; padding-left: 4px; padding-right: 4px; }
   .tabs { order: 3; width: 100%; }
   .tab { flex: 1; }
   #map { height: 320px; }

@@ -1457,6 +1457,56 @@ function deleteProject() {
   const p = projects(); delete p[name]; store.set('pv.projects', p); buildProjSelect(); toast('Projekt gelöscht');
 }
 
+/* ---------------- Projekte als Datei sichern / einlesen ----------------
+   Die Projekte liegen nur im Speicher des jeweiligen Geräts. Über eine Datei lassen sie sich
+   sichern und auf ein anderes Gerät (z. B. vom Handy auf den PC) übertragen. */
+async function exportProjects() {
+  readInputs(); saveCurrent();
+  const p = projects(), n = Object.keys(p).length;
+  const data = { app: 'PV Ertrag Italia', format: 1, exported: new Date().toISOString(), projects: p, current: S, prices: PRICES };
+  const fname = `pv-ertrag-projekte-${new Date().toISOString().slice(0, 10)}.json`;
+  const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
+  // iPhone/iPad: Teilen-Menü („In Dateien sichern“), sonst normaler Download
+  if (/iPhone|iPad|iPod/.test(navigator.userAgent) && navigator.canShare) {
+    const file = new File([blob], fname, { type: 'application/json' });
+    if (navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: 'PV Ertrag Italia – Projekte' }); toast(`${n} Projekte gesichert`); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; /* sonst Download versuchen */ }
+    }
+  }
+  const url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = fname; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  toast(`${n} Projekte in „${fname}“ gesichert`, 4000);
+}
+async function importProjects(file) {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { toast('Die Datei ist keine Projektdatei dieser App.'); return; }
+  if (!data || data.app !== 'PV Ertrag Italia' || typeof data.projects !== 'object') { toast('Die Datei ist keine Projektdatei dieser App.'); return; }
+  const p = projects();
+  let added = 0, same = 0, renamed = 0;
+  for (const [name, proj] of Object.entries(data.projects)) {
+    if (!proj || typeof proj !== 'object') continue;
+    if (!p[name]) { p[name] = proj; added++; continue; }
+    if (JSON.stringify(p[name]) === JSON.stringify(proj)) { same++; continue; }
+    // gleicher Name, anderer Inhalt: nichts überschreiben, eingelesene Fassung umbenennen
+    let k = 2, nn; do { nn = `${name} (${k++})`; } while (p[nn]);
+    p[nn] = Object.assign({}, proj, { name: nn }); renamed++;
+  }
+  store.set('pv.projects', p);
+  if (data.prices && typeof data.prices === 'object') {
+    // eigene Preiseingaben übernehmen, vorhandene Werte bleiben, fehlende Jahre/Monate werden ergänzt
+    for (const [y, arr] of Object.entries(data.prices)) {
+      if (!Array.isArray(arr)) continue;
+      if (!PRICES[y]) PRICES[y] = arr.slice();
+      else arr.forEach((v, m) => { if (PRICES[y][m] == null && v != null) PRICES[y][m] = v; });
+    }
+    store.set('pv.prices', PRICES); buildPriceTable(); buildYearSelects();
+  }
+  buildProjSelect();
+  toast(`${added} Projekte neu eingelesen` + (renamed ? `, ${renamed} mit gleichem Namen als „… (2)“` : '') + (same ? `, ${same} schon vorhanden` : '') + '.', 5000);
+}
+
 /* ---------------- Start ---------------- */
 function init() {
   buildOwnMonthly(); buildRefMonthly(); buildYearSelects(); buildPriceTable(); writeInputs(); buildArrays(); buildProjSelect();
@@ -1525,6 +1575,9 @@ function init() {
   window.addEventListener('beforeprint', () => { if (rMap) rMap.invalidateSize(); });
   $('#projSave').addEventListener('click', saveProject);
   $('#projDel').addEventListener('click', deleteProject);
+  $('#projExport').addEventListener('click', exportProjects);
+  $('#projImport').addEventListener('click', () => $('#projFile').click());
+  $('#projFile').addEventListener('change', e => { const f = e.target.files[0]; if (f) importProjects(f); e.target.value = ''; });
   $('#projSelect').addEventListener('change', e => { if (e.target.value) loadProject(e.target.value); });
 
   const h = (location.hash || '').slice(1);
