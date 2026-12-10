@@ -32,7 +32,7 @@ const DEFAULTS = {
   montage: 'open', gamma: -0.30, bifi: 0, albedo: 0.2,
   cellTech: 'topcon', bifFactor: 75,
   bifType: 'mono', groundType: 'grass', bifSetup: 'roofFlush', bifHeight: 0.12, bifGcr: 0.9,
-  lossMode: 'pvgis', sysLoss: 14, horizon: true, satCorr: true, snow: true, rowLayout: '2P', ll200: 3,
+  lossMode: 'pvgis', sysLoss: 14, horizon: true, wSource: 'sarah', pvgisProxy: '', satCorr: true, snow: true, rowLayout: '2P', ll200: 3,
   refMode: 'off', refYear: lastFullYear, refApply: false, refMonthly: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   lossShade: 0, lossSoil: 2, lossDc: 3, invEff: 97.5, lossAc: 1, avail: 99,
   wFrom: 2005, wTo: 2023,
@@ -239,6 +239,8 @@ function updateVisibility() {
   $$('.row-gcr').forEach(e => e.hidden = m !== 'fixed' || (S.bifSetup === 'roofFlush' && S.bifType !== 'bifi'));
   $$('.row-layout').forEach(e => e.hidden = !rowsOn);
   $$('.ref-on').forEach(e => e.hidden = S.refMode === 'off');
+  $$('.ws-sarah').forEach(e => e.hidden = S.wSource !== 'sarah');
+  $$('.ws-era5').forEach(e => e.hidden = S.wSource !== 'era5');
   $$('.ref-meas').forEach(e => e.hidden = S.refMode !== 'measured');
   $('.own-flat').hidden = S.ownMode !== 'flat';
   $('.own-monthly').hidden = S.ownMode !== 'monthly';
@@ -344,6 +346,76 @@ async function searchPlace(q) {
       ul.appendChild(li);
     });
   } catch { ul.innerHTML = '<li>Suche nicht erreichbar. Bitte Koordinaten direkt eingeben.</li>'; }
+}
+
+/* ---------------- Wetterdaten PVGIS-SARAH3 (über den eigenen PVGIS-Vermittler) ----------------
+   PVGIS lässt keine Browser-Abfragen zu; der Cloudflare Worker (worker/pvgis-proxy.js) reicht die
+   Daten durch. Es sind dieselben Stundenwerte, mit denen PVGIS selbst rechnet. */
+const SARAH_Y1 = 2005, SARAH_Y2 = 2023;
+function proxyUrl(params) {
+  const u = new URL(S.pvgisProxy.trim());
+  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+  return u.toString();
+}
+async function proxyFetch(params) {
+  let r;
+  try { r = await fetch(proxyUrl(params)); } catch (e) { throw new Error('PVGIS-Vermittler nicht erreichbar'); }
+  if (!r.ok) {
+    let msg = 'Fehler ' + r.status; try { msg = (await r.json()).error || msg; } catch { /* kein JSON */ }
+    throw new Error(msg);
+  }
+  return r;
+}
+async function loadSarah(lat, lon, y1, y2) {
+  const key = `sarah,${lat.toFixed(4)},${lon.toFixed(4)},${y1},${y2}`;
+  if (weatherCache.has(key)) return weatherCache.get(key);
+  const txt = await (await proxyFetch({ type: 'hourly', lat: lat.toFixed(4), lon: lon.toFixed(4), startyear: y1, endyear: y2 })).text();
+  const w = { t: [], ghi: [], bh: [], dhi: [], ta: [], ws: [], snowfall: null, snowDepth: null, elevation: null, model: 'sarah3', y1, y2, end: `${y2}-12-31` };
+  const em = txt.match(/Elevation \(m\):\s*([-\d.]+)/);
+  if (em) w.elevation = +em[1];
+  for (const line of txt.split('\n')) {
+    if (!/^\d{8}:\d{4},/.test(line)) continue;
+    const f = line.split(',');
+    const tm = f[0];
+    const t = Date.UTC(+tm.slice(0, 4), +tm.slice(4, 6) - 1, +tm.slice(6, 8), +tm.slice(9, 11), +tm.slice(11, 13)) / 1000;
+    const gb = +f[1], gd = +f[2];
+    // PVGIS-Zeitstempel = Zeitpunkt des Werts; simulate() rechnet den Sonnenstand 30 min vor t
+    w.t.push(t + 1800); w.bh.push(gb); w.dhi.push(gd); w.ghi.push(gb + gd); w.ta.push(+f[5]); w.ws.push(+f[6]);
+  }
+  if (w.t.length < 24 * 300) throw new Error('PVGIS lieferte keine Stundenwerte');
+  weatherCache.set(key, w);
+  return w;
+}
+/* Schneefall und Schneehöhe (nur für das Schneemodell) von Open-Meteo, auf die PVGIS-Stunden gelegt */
+async function addSnow(w, lat, lon) {
+  const base = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}` +
+    `&start_date=${w.y1}-01-01&end_date=${w.y2}-12-31&hourly=snowfall,snow_depth&timeformat=unixtime&timezone=GMT`;
+  let r = await fetch(base + '&models=era5');
+  if (r.status === 400) r = await fetch(base);
+  if (!r.ok) throw new Error('Schneedaten nicht erreichbar (' + r.status + ')');
+  const h = (await r.json()).hourly;
+  if (!h || !h.time) throw new Error('keine Schneedaten');
+  const idx = new Map(h.time.map((t, i) => [t, i]));
+  w.snowfall = []; w.snowDepth = [];
+  for (const t of w.t) {
+    // Open-Meteo-Stunde endet zur vollen Stunde nach dem PVGIS-Zeitpunkt
+    const i = idx.get(Math.ceil((t - 1800) / 3600) * 3600);
+    w.snowfall.push(i == null ? 0 : h.snowfall[i] || 0);
+    w.snowDepth.push(i == null ? null : h.snow_depth[i]);
+  }
+}
+/* Horizontprofil wie in PVGIS (Gradwerte je Kompassrichtung, 0 = Nord) */
+async function loadPvgisHorizon(lat, lon) {
+  const key = 'pv.horP.' + `${lat.toFixed(4)},${lon.toFixed(4)}`;
+  const stored = store.get(key, null);
+  if (stored) return stored;
+  const j = await (await proxyFetch({ type: 'horizon', lat: lat.toFixed(4), lon: lon.toFixed(4) })).json();
+  const pr = j.outputs && j.outputs.horizon_profile;
+  if (!pr || pr.length < 8) throw new Error('kein Horizontprofil');
+  // PVGIS: A = −180 (Nord) … 0 (Süd) … +180 (Nord); Kompass = A + 180; letzter Wert doppelt
+  const hor = pr.slice(0, -1).map(x => +x.H_hor);
+  store.set(key, hor);
+  return hor;
 }
 
 /* ---------------- Wetterdaten (Open-Meteo, ERA5) ---------------- */
@@ -577,6 +649,7 @@ function simulate(w, p) {
   const acFactor = pv ? 1 : (1 - p.lossAc / 100) * (p.avail / 100);
   const invEff = pv ? 1 : p.invEff / 100;
   const hor = p.horizonProfile || null;
+  const horSky = hor && p.horDiffuse !== false ? hor : null;   // Horizont auch für das diffuse Himmelslicht
   const acMax = p.acKw > 0 ? p.acKw : Infinity;
   const toAc = x => Math.min(x * invEff, acMax) * acFactor;
   // Modulreihen: feste Aufstellung in Reihen oder 1-Achs-Tracker (Dach parallel / 2-Achs: keine Reihen)
@@ -668,10 +741,10 @@ function simulate(w, p) {
       const iso = dhi * (1 - Ai) * (1 + cosB) / 2, terr = ghi * TERRAIN_ALB * (1 + cosB) / 2;
       const fs = rows && cosAOI > 0 ? stepLoss(rowShade(s, N, rows.gcr)) : 0;
       const vfFor = (h, rw) => h || rw ? skyView(vfCache, N, h, rw) : VF_FREE;
-      const vfAll = vfFor(hor, rows);
+      const vfAll = vfFor(horSky, rows);
       const calc = (useHor, useRow, useSnow) => {
         const blk = useHor && blocked, sh = useRow ? fs : 0;
-        const vf = (useHor || !hor) && (useRow || !rows) ? vfAll : vfFor(useHor ? hor : null, useRow ? rows : null);
+        const vf = (useHor || !horSky) && (useRow || !rows) ? vfAll : vfFor(useHor ? horSky : null, useRow ? rows : null);
         const beam = blk ? 0 : dni * Math.max(cosAOI, 0) * (1 - sh);
         const circ = blk ? 0 : dhi * Ai * Rb * (1 - sh);
         const sky = circ + iso * vf.sky + terr * vf.ter;
@@ -851,27 +924,51 @@ async function calculate(goToReport = true) {
   }
   const y1 = Math.max(1950, Math.min(S.wFrom, S.wTo)), y2 = Math.min(lastFullYear + 1, Math.max(S.wFrom, S.wTo));
   btn.disabled = true;
-  st.textContent = `Lade Wetterdaten ${y1}–${y2} …`;
   try {
-    const w = await loadWeather(S.lat, S.lon, y1, y2);
+    // Wetterdaten: PVGIS-SARAH3 über den Vermittler; sonst bzw. bei Ausfall ERA5 mit Satelliten-Korrektur
+    let w = null, srcNote = '';
+    if (S.wSource === 'sarah') {
+      if (!S.pvgisProxy.trim()) srcNote = ' Keine Adresse des PVGIS-Vermittlers eingetragen: gerechnet mit ERA5 und Satelliten-Korrektur.';
+      else {
+        const s1 = Math.max(SARAH_Y1, Math.min(y1, SARAH_Y2)), s2 = Math.min(SARAH_Y2, Math.max(y2, SARAH_Y1));
+        st.textContent = `Lade PVGIS-SARAH3-Stundenwerte ${s1}–${s2} …`;
+        try {
+          w = await loadSarah(S.lat, S.lon, s1, s2);
+          if (s1 !== y1 || s2 !== y2) srcNote = ` PVGIS-SARAH3 gibt es nur für ${SARAH_Y1}–${SARAH_Y2}: gerechnet mit ${s1}–${s2}.`;
+        } catch (e) { srcNote = ` PVGIS-SARAH3 nicht verfügbar (${e.message || e}): gerechnet mit ERA5 und Satelliten-Korrektur.`; }
+      }
+    }
+    const sarah = !!w;
+    if (!w) { st.textContent = `Lade Wetterdaten ${y1}–${y2} …`; w = await loadWeather(S.lat, S.lon, y1, y2); }
+    if (sarah && S.snow) {
+      st.textContent = 'Lade Schneedaten …';
+      try { await addSnow(w, S.lat, S.lon); } catch (e) { srcNote += ` Schnee nicht berücksichtigt (${e.message || e}).`; }
+    }
     LOC.elevation = w.elevation;
-    let hor = null, horErr = '';
+    let hor = null, horErr = '', horSrc = null;
     if (S.horizon) {
-      st.textContent = 'Berechne Berghorizont aus Geländedaten …';
-      try { hor = await loadHorizon(S.lat, S.lon, sec => { st.textContent = `Geländedienst ist ausgelastet – neuer Versuch in ${sec} s …`; }); } catch (e) { horErr = ' Horizont konnte nicht geladen werden und ist nicht berücksichtigt.'; }
+      if (sarah) {
+        st.textContent = 'Lade Horizont von PVGIS …';
+        try { hor = await loadPvgisHorizon(S.lat, S.lon); horSrc = 'pvgis'; } catch (e) { /* eigener Horizont als Ersatz */ }
+      }
+      if (!hor) {
+        st.textContent = 'Berechne Berghorizont aus Geländedaten …';
+        try { hor = await loadHorizon(S.lat, S.lon, sec => { st.textContent = `Geländedienst ist ausgelastet – neuer Versuch in ${sec} s …`; }); horSrc = 'dem'; } catch (e) { horErr = ' Horizont konnte nicht geladen werden und ist nicht berücksichtigt.'; }
+      }
     }
     st.textContent = 'Berechne Ertrag …';
     await new Promise(r => setTimeout(r, 20));
-    const simP = Object.assign({}, S, { horizonProfile: hor, satF: S.satCorr ? satFactors(S.lat, S.lon) : null });
+    const simP = Object.assign({}, S, { horizonProfile: hor, satF: !sarah && S.satCorr ? satFactors(S.lat, S.lon) : null });
     SIM = simulate(w, simP);
-    SIM.meta = { y1: w.y1, y2: w.y2, end: w.end, model: w.model };
+    SIM.meta = { y1: w.y1, y2: w.y2, end: w.end, model: w.model, horSrc, snowData: !!w.snowfall };
     SIM.lat = S.lat; SIM.lon = S.lon;
     let refErr = '';
     try { await compareRef(SIM, simP, st); } catch (e) { refErr = ' Abgleich nicht möglich: ' + (e.message || e) + '.'; }
     ECON = economics(SIM);
     renderReport();
     st.textContent = `Fertig: ${fmt(SIM.E / 1000, 1)} MWh/a aus ${SIM.years.length} Wetterjahren${hor ? `, Horizontverlust ${fmt(SIM.horLoss * 100, 1)} %` : ''}` +
-      `${SIM.snowLoss ? `, Schnee ${fmt(SIM.snowLoss * 100, 1)} %` : ''}${SIM.ref && SIM.ref.applied ? ', an Vergleichswerte angepasst' : ''}.` + horErr + refErr;
+      `${SIM.snowLoss ? `, Schnee ${fmt(SIM.snowLoss * 100, 1)} %` : ''}${SIM.ref && SIM.ref.applied ? ', an Vergleichswerte angepasst' : ''}` +
+      ` (${sarah ? 'PVGIS-SARAH3' : 'ERA5'}).` + srcNote + horErr + refErr;
     if (goToReport === true) showTab('bericht');
   } catch (e) {
     st.textContent = 'Berechnung fehlgeschlagen: ' + (e.message || e) + '. Internetverbindung prüfen und erneut versuchen.';
@@ -888,8 +985,16 @@ async function compareRef(sim, simP, st) {
     if (sim.yearMonthly[year]) simM = sim.yearMonthly[year].slice();
     else {
       st.textContent = `Lade Wetterdaten ${year} für den Abgleich …`;
-      const w2 = await loadWeather(S.lat, S.lon, year, year);
-      const ym = simulate(w2, simP).yearMonthly[year];
+      // Jahr nachladen: PVGIS-SARAH3 wenn möglich, sonst ERA5 mit Satelliten-Korrektur
+      let w2 = null, p2 = simP;
+      if (sim.meta.model === 'sarah3' && year >= SARAH_Y1 && year <= SARAH_Y2) {
+        w2 = await loadSarah(S.lat, S.lon, year, year);
+        if (S.snow) { try { await addSnow(w2, S.lat, S.lon); } catch (e) { /* ohne Schnee */ } }
+      } else {
+        w2 = await loadWeather(S.lat, S.lon, year, year);
+        p2 = Object.assign({}, simP, { satF: S.satCorr ? satFactors(S.lat, S.lon) : null });
+      }
+      const ym = simulate(w2, p2).yearMonthly[year];
       if (!ym) throw new Error('für ' + year + ' gibt es keine Wetterdaten');
       simM = ym.slice();
     }
@@ -1009,7 +1114,9 @@ function renderReport() {
   if (SIM.rows) plant.push(['Reihenverschattung', `−${fmt(SIM.rowLoss * 100, 1)} % (GCR ${fmt(S.mount === 'sat' ? S.gcr : S.bifGcr, 2)}, ${(ROW_LAYOUT[S.rowLayout] || ROW_LAYOUT['2P'])[0]})`]);
   plant.push(['Schnee auf Modulen', SIM.snowLoss != null ? '−' + fmt(SIM.snowLoss * 100, 1) + ' %' : 'nicht berücksichtigt']);
   plant.push(['Schwachlicht', '−' + fmt(SIM.lowLightLoss * 100, 1) + ' %']);
-  plant.push(['Satelliten-Korrektur', SIM.satCorr != null ? `Globalstrahlung ${SIM.satCorr >= 0 ? '+' : '−'}${fmt(Math.abs(SIM.satCorr) * 100, 1)} %` : (S.satCorr ? 'für diesen Ort keine Daten' : 'aus')]);
+  const sarah = SIM.meta && SIM.meta.model === 'sarah3';
+  plant.push(['Wetterdaten', sarah ? `PVGIS-SARAH3 (Satellit), ${SIM.years[0]}–${SIM.years[SIM.years.length - 1]}` : `ERA5 (Open-Meteo), ${SIM.years[0]}–${SIM.years[SIM.years.length - 1]}`]);
+  if (!sarah) plant.push(['Satelliten-Korrektur', SIM.satCorr != null ? `Globalstrahlung ${SIM.satCorr >= 0 ? '+' : '−'}${fmt(Math.abs(SIM.satCorr) * 100, 1)} %` : (S.satCorr ? 'für diesen Ort keine Daten' : 'aus')]);
   if (SIM.ref && SIM.ref.applied) plant.push(['Abgleich', `Ertrag ${SIM.ref.k >= 1 ? '+' : '−'}${fmt(Math.abs(SIM.ref.k - 1) * 100, 1)} % an ${SIM.ref.mode === 'pvgis' ? 'PVGIS' : 'Messwerte ' + SIM.ref.year} angepasst`]);
   plant.push(['Investition', eur(ECON.capex)]);
   kv($('#rPlant'), plant);
@@ -1115,20 +1222,22 @@ function renderReport() {
 
   // Methodik
   $('#rMethod').innerHTML = [
-    `Wetterdaten: stündliche Globalstrahlung, Direkt- und Diffusstrahlung sowie Lufttemperatur aus der ERA5-Reanalyse (Copernicus/ECMWF) über Open-Meteo, Mittel der Jahre ${SIM.years.join(', ')}.`,
+    SIM.meta && SIM.meta.model === 'sarah3'
+      ? `Wetterdaten: stündliche Direkt- und Diffusstrahlung aus PVGIS-SARAH3 (Satellitendaten EUMETSAT CM SAF), Lufttemperatur und Wind aus ERA5, abgerufen bei PVGIS (© Europäische Union, JRC) – dieselben Stundenwerte, mit denen PVGIS rechnet. Mittel der Jahre ${SIM.years.join(', ')}.` + (SIM.meta.snowData ? ' Schneefall und Schneehöhe aus ERA5 über Open-Meteo.' : '')
+      : `Wetterdaten: stündliche Globalstrahlung, Direkt- und Diffusstrahlung, Lufttemperatur, Wind und Schnee aus der ERA5-Reanalyse (Copernicus/ECMWF) über Open-Meteo, Mittel der Jahre ${SIM.years.join(', ')}.`,
     `Strahlung auf Modulebene nach Hay-Davies, Sonnenstand stündlich berechnet; Nachführung ${S.mount === 'sat' ? 'mit idealem Tracking-Winkel' + (S.backtrack ? ' und Backtracking' : '') : S.mount === 'dat' ? 'ideal zweiachsig' : 'keine'}.` + (S.mount === 'fixed' && (SIM.surfaces || []).length > 1 ? ` Jede Dachfläche wird mit eigener Neigung und Ausrichtung berechnet; die Leistungen werden stündlich addiert und gemeinsam über den Wechselrichter begrenzt.` : ''),
-    (SIM.satCorr != null ? `Satelliten-Korrektur: Direkt- und Diffusstrahlung je Monat an PVGIS-SARAH3 (Satellit, 2005–2023) angeglichen, da ERA5 im Sommer meist zu wenig und bei Bewölkung im Winter zu viel Sonne liefert; Globalstrahlung dadurch ${SIM.satCorr >= 0 ? '+' : '−'}${fmt(Math.abs(SIM.satCorr) * 100, 1)} %.` : `Keine Satelliten-Korrektur: Einstrahlung unverändert aus ERA5.`),
+    SIM.meta && SIM.meta.model === 'sarah3' ? '' : (SIM.satCorr != null ? `Satelliten-Korrektur: Direkt- und Diffusstrahlung je Monat an PVGIS-SARAH3 (Satellit, 2005–2023) angeglichen, da ERA5 im Sommer meist zu wenig und bei Bewölkung im Winter zu viel Sonne liefert; Globalstrahlung dadurch ${SIM.satCorr >= 0 ? '+' : '−'}${fmt(Math.abs(SIM.satCorr) * 100, 1)} %.` : `Keine Satelliten-Korrektur: Einstrahlung unverändert aus ERA5.`),
     `Einfallswinkelverluste (ASHRAE, b₀ = 0,05), Modultemperatur nach Faiman mit stündlichem Wind (U₀ = ${fmt((MONTAGE[S.montage] || MONTAGE.open).U0, 1)}, U₁ = ${fmt((MONTAGE[S.montage] || MONTAGE.open).U1, 1)}), lineare Temperaturkorrektur. Schwachlichtverhalten in der Form des PVGIS-Modells (Huld), ${fmt(S.ll200, 1)} % Wirkungsgradverlust bei 200 W/m²: −${fmt(SIM.lowLightLoss * 100, 1)} % im Jahr.` + (S.bifType === 'bifi' ? ` Bifazial-Mehrertrag als Richtwert: Bifazialität × Albedo × Rückseiten-Sichtfaktor (abhängig von Höhe über Boden und Reihenabstand); typische Unsicherheit ±2 Prozentpunkte.` : '') + (SIM.clipLoss > 1 ? ` Wechselrichter-Begrenzung kostet ca. ${fmt(SIM.clipLoss)} kWh/a.` : ''),
     `Strompreise: PUN bzw. PUN Index GME (Gestore dei Mercati Energetici), Monatsmittel. Für Jahre ohne Monatswerte wird das Jahresmittel verwendet.`,
     `Der PV-Profilfaktor bildet ab, dass PV-Strom überwiegend in Stunden mit niedrigeren Preisen verkauft wird. Eigenverbrauchte Energie wird mit dem Bezugspreis bewertet (Steigerung ${fmt(S.retailEsc, 1)} %/a), Betriebskosten steigen mit ${fmt(S.opexEsc, 1)} %/a.`,
     SIM.horizon
-      ? `Berghorizont: aus dem Copernicus-Höhenmodell (90 m) über Open-Meteo in 24 Richtungen bis 30 km Entfernung berechnet. Steht die Sonne unter dem Horizont, entfällt die Direktstrahlung; der von Bergen verdeckte Teil des Himmels liefert kein diffuses Himmelslicht, nur Geländereflexion. Ertragsverlust durch den Horizont: ${fmt(SIM.horLoss * 100, 1)} %. Nahverschattung durch Gebäude oder Bäume: ${fmt(S.lossShade, 1)} %.`
+      ? (SIM.meta && SIM.meta.horSrc === 'pvgis' ? `Berghorizont: Horizontprofil von PVGIS (48 Richtungen, wie in PVGIS).` : `Berghorizont: aus dem Copernicus-Höhenmodell (90 m) über Open-Meteo in 24 Richtungen bis 30 km Entfernung berechnet.`) + ` Steht die Sonne unter dem Horizont, entfällt die Direktstrahlung; der von Bergen verdeckte Teil des Himmels liefert kein diffuses Himmelslicht, nur Geländereflexion. Ertragsverlust durch den Horizont: ${fmt(SIM.horLoss * 100, 1)} %. Nahverschattung durch Gebäude oder Bäume: ${fmt(S.lossShade, 1)} %.`
       : `Der Berghorizont ist nicht berücksichtigt. Verschattung wird nur über den Wert „Nahverschattung“ (${fmt(S.lossShade, 1)} %) abgebildet.`,
     SIM.rows ? `Reihenverschattung: Schatten der Vorderreihe stündlich aus Sonnenstand, Neigung und Belegungsgrad (GCR ${fmt(S.mount === 'sat' ? S.gcr : S.bifGcr, 2)}); ein Teilschatten legt den ganzen betroffenen Modulstreifen lahm (${(ROW_LAYOUT[S.rowLayout] || ROW_LAYOUT['2P'])[0]}). Die Vorderreihe verdeckt außerdem einen Teil des Himmels. Verlust: ${fmt(SIM.rowLoss * 100, 1)} %.` : `Keine Reihenverschattung (dachparallel bzw. 2-Achs-Tracker).`,
     SIM.snowLoss != null ? `Schnee: stündlicher Schneefall und Schneehöhe aus ERA5; Neuschnee bedeckt die Module, er rutscht je nach Neigung bei Plusgraden bzw. Sonne ab (Modell nach Marion, NREL). Ertragsverlust durch Schnee: ${fmt(SIM.snowLoss * 100, 1)} %.` : `Schnee auf den Modulen ist nicht berücksichtigt.`,
     S.lossMode === 'pvgis' ? `Verlustmodell wie PVGIS: ${fmt(S.sysLoss, 1)} % Systemverluste (Kabel, Wechselrichter, Verschmutzung usw.); Temperatur- und Reflexionsverluste werden zusätzlich stündlich berechnet.` : 'Verlustmodell detailliert: Verschmutzung, DC-Verluste, Wechselrichter, AC-Verluste und Verfügbarkeit einzeln.',
     `Alle Angaben sind Schätzungen ohne Gewähr. Tatsächliche Erträge hängen von Wetter, Verschattung, Komponenten und Betrieb ab; künftige Strompreise sind unsicher. Steuern, Förderungen und Finanzierung sind nicht berücksichtigt.`
-  ].map(t => `<li>${t}</li>`).join('');
+  ].filter(Boolean).map(t => `<li>${t}</li>`).join('');
 
   $('#rFoot').textContent = `Soletec GmbH · Ertragsprognose „${S.name || 'PV-Anlage'}“ · erstellt am ${new Date().toLocaleDateString('de-DE')} mit PV Ertrag Italia`;
 

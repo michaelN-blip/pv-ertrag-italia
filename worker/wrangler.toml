@@ -1,0 +1,3 @@
+name = "pvgis-proxy"
+main = "pvgis-proxy.js"
+compatibility_date = "2025-01-01"

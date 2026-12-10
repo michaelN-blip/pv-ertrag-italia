@@ -180,10 +180,18 @@
           <label class="lm-detail">AC-/Trafoverluste (%)<input data-k="lossAc" type="number" step="0.5" min="0" max="20" inputmode="decimal"></label>
           <label class="lm-detail">Verfügbarkeit (%)<input data-k="avail" type="number" step="0.5" min="50" max="100" inputmode="decimal"></label>
           <label>Nahverschattung (%)<input data-k="lossShade" type="number" step="0.5" min="0" max="50" inputmode="decimal"><small>Bäume, Gebäude, Kamine – nicht die Berge</small></label>
-          <label class="check span2"><input data-k="horizon" type="checkbox"> Berghorizont automatisch aus Geländedaten berechnen</label>
+          <label class="span2">Wetterdaten
+            <select data-k="wSource">
+              <option value="sarah">PVGIS-SARAH3 (Satellit, wie PVGIS)</option>
+              <option value="era5">ERA5 über Open-Meteo (mit Satelliten-Korrektur)</option>
+            </select>
+            <small>SARAH3 gibt es für 2005–2023. Fällt PVGIS aus, rechnet die App mit ERA5.</small>
+          </label>
+          <label class="span2 ws-sarah">Adresse des PVGIS-Vermittlers<input data-k="pvgisProxy" type="url" inputmode="url" placeholder="https://pvgis-proxy.….workers.dev" autocomplete="off"><small>Cloudflare Worker, siehe Anleitung im Ordner worker</small></label>
+          <label class="check span2"><input data-k="horizon" type="checkbox"> Berghorizont berücksichtigen (bei SARAH3 von PVGIS, sonst aus Geländedaten)</label>
           <label class="check span2"><input data-k="snow" type="checkbox"> Schnee auf den Modulen berechnen (Schneefall und Schneehöhe je Stunde)</label>
-          <label class="check span2"><input data-k="satCorr" type="checkbox"> Einstrahlung an Satellitendaten angleichen (wie PVGIS-SARAH3)</label>
-          <label>Wetterjahre von<input data-k="wFrom" type="number" step="1" min="2000" inputmode="numeric"><small>PVGIS: 2005–2023</small></label>
+          <label class="check span2 ws-era5"><input data-k="satCorr" type="checkbox"> Einstrahlung an Satellitendaten angleichen (wie PVGIS-SARAH3)</label>
+          <label>Wetterjahre von<input data-k="wFrom" type="number" step="1" min="2000" inputmode="numeric"><small>PVGIS-SARAH3: 2005–2023</small></label>
           <label>Wetterjahre bis<input data-k="wTo" type="number" step="1" min="2000" inputmode="numeric"></label>
         </div>
       </details>
