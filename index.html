@@ -101,6 +101,27 @@
             <option value="integrated">Dachintegriert</option>
           </select>
         </label>
+        <label class="m-fixed">Aufstellung
+          <select data-k="bifSetup">
+            <option value="roofFlush">Dachparallel auf Schrägdach</option>
+            <option value="flatRack">Flachdach, aufgeständert in Reihen</option>
+            <option value="field">Freifläche, fest in Reihen</option>
+            <option value="agri">Agri-PV / hoch aufgeständert</option>
+          </select>
+          <small>In Reihen: Verschattung durch die Vorderreihe wird berechnet</small>
+        </label>
+        <label class="row-gcr">Belegungsgrad der Reihen (GCR)<input data-k="bifGcr" type="number" step="0.01" min="0.1" max="1" inputmode="decimal"><small>Tischtiefe ÷ Reihenabstand · üblich 0,35–0,5</small></label>
+        <label class="row-layout">Modulbelegung je Reihe
+          <select data-k="rowLayout">
+            <option value="1P">1 Modul hochkant (1P)</option>
+            <option value="2P">2 Module hochkant (2P)</option>
+            <option value="3P">3 Module hochkant (3P)</option>
+            <option value="2L">2 Module quer (2L)</option>
+            <option value="3L">3 Module quer (3L)</option>
+            <option value="4L">4 Module quer (4L)</option>
+          </select>
+          <small>Wie stark Schatten und Schnee am unteren Rand wirken</small>
+        </label>
         <label>Zelltechnologie
           <select data-k="cellTech">
             <option value="perc">PERC (ältere Module)</option>
@@ -112,6 +133,7 @@
           <small id="techInfo"></small>
         </label>
         <label class="tc-custom">Temp.-Koeffizient Pmax (%/K)<input data-k="gamma" type="number" step="0.01"><small>Datenblatt: „Temperature Coefficient of Pmax“</small></label>
+        <label class="tc-custom">Wirkungsgradverlust bei 200 W/m² (%)<input data-k="ll200" type="number" step="0.1" min="0" max="15" inputmode="decimal"><small>Datenblatt: „Low irradiance performance“, meist 2–4 %</small></label>
         <label class="tc-custom tc-bif">Bifazialität (%)<input data-k="bifFactor" type="number" step="1" min="0" max="100" inputmode="decimal"><small>Datenblatt: „Bifaciality“, meist 70–85 %</small></label>
         <label>Modulart
           <select data-k="bifType">
@@ -138,17 +160,7 @@
           <small id="albedoInfo"></small>
         </label>
         <label class="bf-custom">Albedo Boden<input data-k="albedo" type="number" step="0.01" min="0" max="0.9" inputmode="decimal"><small>Anteil des Lichts, den der Boden zurückwirft</small></label>
-        <label class="bf-auto bf-fixed">Aufstellung
-          <select data-k="bifSetup">
-            <option value="roofFlush">Dachparallel auf Schrägdach</option>
-            <option value="flatRack">Flachdach, aufgeständert in Reihen</option>
-            <option value="field">Freifläche, fest in Reihen</option>
-            <option value="agri">Agri-PV / hoch aufgeständert</option>
-          </select>
-          <small>Setzt Bodenabstand und Belegungsgrad als Vorschlag</small>
-        </label>
         <label class="bf-auto"><span id="bifHeightLbl">Bodenabstand Modulunterkante (m)</span><input data-k="bifHeight" type="number" step="0.05" min="0" max="10" inputmode="decimal"><small id="bifHeightHint"></small></label>
-        <label class="bf-auto bf-fixed">Belegungsgrad der Reihen (GCR)<input data-k="bifGcr" type="number" step="0.01" min="0.1" max="1" inputmode="decimal"><small>Modultiefe ÷ Reihenabstand · dachparallel ≈ 0,9</small></label>
         <label class="bf-man">Bifazial-Mehrertrag (%)<input data-k="bifi" type="number" step="0.5" min="0" max="25" inputmode="decimal"></label>
         <div class="bif-result bf-auto" id="bifResult"></div>
       </div>
@@ -162,16 +174,34 @@
             </select>
           </label>
           <label class="lm-pvgis">Systemverluste (%)<input data-k="sysLoss" type="number" step="0.5" min="0" max="50" inputmode="decimal"><small>PVGIS-Standard: 14 %</small></label>
-          <label class="lm-detail">Verschmutzung / Schnee (%)<input data-k="lossSoil" type="number" step="0.5" min="0" max="30" inputmode="decimal"></label>
+          <label class="lm-detail">Verschmutzung (%)<input data-k="lossSoil" type="number" step="0.5" min="0" max="30" inputmode="decimal"></label>
           <label class="lm-detail">DC-Verluste, Mismatch (%)<input data-k="lossDc" type="number" step="0.5" min="0" max="30" inputmode="decimal"></label>
           <label class="lm-detail">WR-Wirkungsgrad (%)<input data-k="invEff" type="number" step="0.1" min="80" max="100" inputmode="decimal"></label>
           <label class="lm-detail">AC-/Trafoverluste (%)<input data-k="lossAc" type="number" step="0.5" min="0" max="20" inputmode="decimal"></label>
           <label class="lm-detail">Verfügbarkeit (%)<input data-k="avail" type="number" step="0.5" min="50" max="100" inputmode="decimal"></label>
           <label>Nahverschattung (%)<input data-k="lossShade" type="number" step="0.5" min="0" max="50" inputmode="decimal"><small>Bäume, Gebäude, Kamine – nicht die Berge</small></label>
           <label class="check span2"><input data-k="horizon" type="checkbox"> Berghorizont automatisch aus Geländedaten berechnen</label>
+          <label class="check span2"><input data-k="snow" type="checkbox"> Schnee auf den Modulen berechnen (Schneefall und Schneehöhe je Stunde)</label>
+          <label class="check span2"><input data-k="satCorr" type="checkbox"> Einstrahlung an Satellitendaten angleichen (wie PVGIS-SARAH3)</label>
           <label>Wetterjahre von<input data-k="wFrom" type="number" step="1" min="2000" inputmode="numeric"><small>PVGIS: 2005–2023</small></label>
           <label>Wetterjahre bis<input data-k="wTo" type="number" step="1" min="2000" inputmode="numeric"></label>
         </div>
+      </details>
+      <details class="more">
+        <summary>Abgleich mit Messwerten oder PVGIS</summary>
+        <div class="fields">
+          <label class="span2">Vergleichswerte
+            <select data-k="refMode">
+              <option value="off">Kein Abgleich</option>
+              <option value="measured">Gemessene Monatserträge dieser Anlage</option>
+              <option value="pvgis">PVGIS-Monatswerte (Mittel 2005–2023)</option>
+            </select>
+          </label>
+          <label class="ref-on ref-meas">Jahr der Messung<input data-k="refYear" type="number" step="1" min="2000" inputmode="numeric"><small>Die App rechnet dasselbe Jahr mit dem Wetter dieses Jahres nach</small></label>
+          <label class="ref-on check"><input data-k="refApply" type="checkbox"> Abweichung als Korrektur übernehmen</label>
+        </div>
+        <div class="ref-on month-grid" id="refMonthly"></div>
+        <p class="note ref-on">Monatserträge in kWh eintragen (leer oder 0 = Monat nicht vergleichen). Bei Messwerten Monate mit Störungen oder Abschaltungen weglassen. Nach Änderungen „Ertrag berechnen“ tippen.</p>
       </details>
       <details class="more" open>
         <summary>Wirtschaftlichkeit</summary>
@@ -317,6 +347,12 @@
       <div class="table-scroll"><table class="data-table" id="rMonthTable"></table></div>
     </section>
 
+    <section class="r-sec" id="rRefSec" hidden>
+      <h2>Abgleich mit Vergleichswerten</h2>
+      <div class="table-scroll"><table class="data-table" id="rRefTable"></table></div>
+      <p class="note" id="rRefNote"></p>
+    </section>
+
     <section class="r-sec" id="rHorSec" hidden>
       <h2>Horizont und Sonnenbahn</h2>
       <div class="chart-box hor"><canvas id="cHorizon"></canvas></div>
@@ -370,6 +406,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="prices.js"></script>
+<script src="sat-korrektur.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

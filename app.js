@@ -13,7 +13,16 @@ const SCEN = {
   high: { label: 'C · Prognose Hoch',     short: 'Prognose Hoch',    token: '--s-high' }
 };
 const MOUNT_LABEL = { fixed: 'Fest montiert', sat: '1-Achs-Tracker (horizontal)', dat: '2-Achs-Tracker' };
-const MONTAGE = { open: { label: 'Freistehend', U: 29 }, roof: { label: 'Dach aufgeständert', U: 20 }, integrated: { label: 'Dachintegriert', U: 15 } };
+/* Modultemperatur nach Faiman: T = Tluft + G / (U0 + U1 · Wind). Freistehend = PVGIS-Werte, Dach als Näherung */
+const MONTAGE = {
+  open: { label: 'Freistehend', U0: 26.9, U1: 6.2 },
+  roof: { label: 'Dach aufgeständert', U0: 22, U1: 4.5 },
+  integrated: { label: 'Dachintegriert', U0: 16, U1: 2 }
+};
+/* Modulbelegung je Reihe/Tisch: Anzahl elektrisch getrennter Streifen über die Tischhöhe
+   (Halbzellen hochkant: 2 je Modul, quer: 3 Bypass-Strings je Modul) */
+const ROW_LAYOUT = { '1P': ['1 Modul hochkant (1P)', 2], '2P': ['2 Module hochkant (2P)', 4], '3P': ['3 Module hochkant (3P)', 6],
+  '2L': ['2 Module quer (2L)', 6], '3L': ['3 Module quer (3L)', 9], '4L': ['4 Module quer (4L)', 12] };
 
 const lastFullYear = new Date().getFullYear() - 1;
 const DEFAULTS = {
@@ -22,8 +31,9 @@ const DEFAULTS = {
   axisAz: 0, maxRot: 55, backtrack: true, gcr: 0.4, trkWidth: 2.38, trkPitch: 5.95,
   montage: 'open', gamma: -0.30, bifi: 0, albedo: 0.2,
   cellTech: 'topcon', bifFactor: 75,
-  bifType: 'mono', groundType: 'grass', bifSetup: 'field', bifHeight: 1.0, bifGcr: 0.45,
-  lossMode: 'pvgis', sysLoss: 14, horizon: true,
+  bifType: 'mono', groundType: 'grass', bifSetup: 'roofFlush', bifHeight: 0.12, bifGcr: 0.9,
+  lossMode: 'pvgis', sysLoss: 14, horizon: true, satCorr: true, snow: true, rowLayout: '2P', ll200: 3,
+  refMode: 'off', refYear: lastFullYear, refApply: false, refMonthly: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   lossShade: 0, lossSoil: 2, lossDc: 3, invEff: 97.5, lossAc: 1, avail: 99,
   wFrom: 2005, wTo: 2023,
   startYear: new Date().getFullYear() + 1, life: 25, capexKwp: 850, opexKwp: 15, opexEsc: 2, disc: 5,
@@ -45,6 +55,12 @@ const store = {
 function normalize(st) {
   const s = Object.assign({}, DEFAULTS, st);
   s.ownMonthly = [...s.ownMonthly];
+  s.refMonthly = Array.from({ length: 12 }, (_, i) => +(s.refMonthly || [])[i] || 0);
+  if (st.rowLayout == null && st.bifType !== 'bifi' && st.bifType != null) {
+    // frühere Stände: Aufstellung wirkte nur auf den Bifazial-Ertrag. Monofaziale Anlagen ohne
+    // ausdrückliche Wahl als dachparallel übernehmen, damit keine Reihenverschattung entsteht.
+    s.bifSetup = 'roofFlush'; s.bifHeight = 0.12; s.bifGcr = 0.9;
+  }
   if (!Array.isArray(st.arrays) || !st.arrays.length) s.arrays = [{ name: 'Dachfläche 1', kwp: s.kwp, tilt: s.tilt, azim: s.azim }];
   if (!st.lossMode) { s.lossMode = 'pvgis'; s.sysLoss = 14; s.horizon = true; s.wFrom = 2005; s.wTo = 2023; }
   if (st.bifType == null) {
@@ -91,6 +107,7 @@ function readInputs() {
   // Temperaturkoeffizient ist immer negativ (falls ohne Minus eingegeben)
   if (S.gamma > 0) { S.gamma = -S.gamma; const gi = $('[data-k=gamma]'); if (gi) gi.value = S.gamma; }
   $$('#ownMonthly input').forEach((el, i) => { const v = parseFloat(el.value); S.ownMonthly[i] = isFinite(v) ? v : 0; });
+  $$('#refMonthly input').forEach((el, i) => { const v = parseFloat(el.value); S.refMonthly[i] = isFinite(v) && v > 0 ? v : 0; });
   $$('#arrayList .arr-row').forEach((row, i) => {
     const a = S.arrays[i]; if (!a) return;
     a.name = row.querySelector('[data-a=name]').value;
@@ -113,10 +130,11 @@ const GROUND = {
   tiles: ['Ziegeldach', 0.20], metal: ['Blech- / Sandwichdach', 0.35], bitumen: ['Bitumen / Dachpappe', 0.10],
   roofGravel: ['Flachdach mit Kies', 0.25], membrane: ['Helle Dachfolie', 0.55], custom: ['Eigener Wert', null]
 };
-/* Zelltechnologie: [Bezeichnung, Temp.-Koeffizient Pmax %/K, Bifazialität %] – typische Datenblattwerte */
+/* Zelltechnologie: [Bezeichnung, Temp.-Koeffizient Pmax %/K, Bifazialität %, Wirkungsgradverlust bei 200 W/m² in %]
+   – typische Datenblattwerte */
 const CELL = {
-  perc: ['PERC', -0.35, 70], topcon: ['TOPCon', -0.30, 80], hjt: ['HJT / Heterojunction', -0.25, 85],
-  cdte: ['Dünnschicht CdTe', -0.28, 0], custom: ['Eigene Werte (Datenblatt)', null, null]
+  perc: ['PERC', -0.35, 70, 3.5], topcon: ['TOPCon', -0.30, 80, 3], hjt: ['HJT / Heterojunction', -0.25, 85, 2.5],
+  cdte: ['Dünnschicht CdTe', -0.28, 0, 2], custom: ['Eigene Werte (Datenblatt)', null, null, null]
 };
 const BIF_TYPE = { mono: 'Monofazial', bifi: 'Bifazial', manual: 'Bifazial' };
 const cellBifaciality = () => { const c = CELL[S.cellTech] || CELL.topcon; return (c[2] != null ? c[2] : S.bifFactor) / 100; };
@@ -134,8 +152,9 @@ function deriveBifacial() {
   // Zelltechnologie -> Temperaturkoeffizient
   const c = CELL[S.cellTech] || CELL.topcon;
   if (c[1] != null) { S.gamma = c[1]; const gi = $('[data-k=gamma]'); if (gi) gi.value = S.gamma; }
+  if (c[3] != null) { S.ll200 = c[3]; const li = $('[data-k=ll200]'); if (li) li.value = S.ll200; }
   const ti = $('#techInfo');
-  if (ti) ti.textContent = c[1] != null ? `Temp.-Koeffizient ${fmt(c[1], 2)} %/K` + (c[2] ? ` · Bifazialität ${fmt(c[2])} %` : '') : '';
+  if (ti) ti.textContent = c[1] != null ? `Temp.-Koeffizient ${fmt(c[1], 2)} %/K` + (c[2] ? ` · Bifazialität ${fmt(c[2])} %` : '') + ` · Schwachlicht −${fmt(c[3], 1)} %` : '';
   if (S.bifType === 'mono') S.bifi = 0;
   else if (S.bifType === 'bifi') {
     const v = bifView(), phi = cellBifaciality();
@@ -199,6 +218,7 @@ function writeInputs() {
     else el.value = S[k];
   });
   $$('#ownMonthly input').forEach((el, i) => { el.value = S.ownMonthly[i]; });
+  $$('#refMonthly input').forEach((el, i) => { el.value = S.refMonthly[i] || ''; });
   updateGcrGap();
   updateVisibility();
 }
@@ -215,6 +235,11 @@ function updateVisibility() {
   $$('.bf-custom').forEach(e => e.hidden = S.groundType !== 'custom');
   deriveBifacial();
   $$('.lm-detail').forEach(e => e.hidden = S.lossMode === 'pvgis');
+  const rowsOn = (m === 'fixed' && S.bifSetup !== 'roofFlush') || m === 'sat';
+  $$('.row-gcr').forEach(e => e.hidden = m !== 'fixed' || (S.bifSetup === 'roofFlush' && S.bifType !== 'bifi'));
+  $$('.row-layout').forEach(e => e.hidden = !rowsOn);
+  $$('.ref-on').forEach(e => e.hidden = S.refMode === 'off');
+  $$('.ref-meas').forEach(e => e.hidden = S.refMode !== 'measured');
   $('.own-flat').hidden = S.ownMode !== 'flat';
   $('.own-monthly').hidden = S.ownMode !== 'monthly';
 }
@@ -328,14 +353,24 @@ async function loadWeather(lat, lon, y1, y2) {
   let end = `${y2}-12-31`;
   const maxEnd = new Date(Date.now() - 7 * 864e5);
   if (new Date(end) > maxEnd) end = maxEnd.toISOString().slice(0, 10);
-  const url = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}` +
-    `&start_date=${y1}-01-01&end_date=${end}&hourly=shortwave_radiation,direct_radiation,diffuse_radiation,temperature_2m&timeformat=unixtime&timezone=GMT`;
-  const r = await fetch(url);
-  if (!r.ok) throw new Error('Wetterdienst antwortet mit Fehler ' + r.status);
+  // ERA5 ausdrücklich anfordern: dazu passt die Satelliten-Korrektur (sat-korrektur.js)
+  const base = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}` +
+    `&start_date=${y1}-01-01&end_date=${end}&hourly=shortwave_radiation,direct_radiation,diffuse_radiation,temperature_2m,wind_speed_10m,snowfall,snow_depth` +
+    `&wind_speed_unit=ms&timeformat=unixtime&timezone=GMT`;
+  let r = await fetch(base + '&models=era5'), model = 'era5';
+  if (r.status === 400) { r = await fetch(base); model = 'best_match'; }
+  if (!r.ok) {
+    let reason = ''; try { reason = (await r.json()).reason || ''; } catch { /* keine Details */ }
+    throw new Error('Wetterdienst antwortet mit Fehler ' + r.status + (reason ? ' (' + reason + ')' : ''));
+  }
   const j = await r.json();
   if (!j.hourly) throw new Error(j.reason || 'Keine Wetterdaten erhalten');
   const h = j.hourly;
-  const w = { t: h.time, ghi: h.shortwave_radiation, bh: h.direct_radiation, dhi: h.diffuse_radiation, ta: h.temperature_2m, elevation: j.elevation, y1, y2: +end.slice(0, 4), end };
+  const w = {
+    t: h.time, ghi: h.shortwave_radiation, bh: h.direct_radiation, dhi: h.diffuse_radiation, ta: h.temperature_2m,
+    ws: h.wind_speed_10m || null, snowfall: h.snowfall || null, snowDepth: h.snow_depth || null,
+    elevation: j.elevation, model, y1, y2: +end.slice(0, 4), end
+  };
   weatherCache.set(key, w);
   return w;
 }
@@ -413,6 +448,111 @@ function sun(ms, lat, lon) {
   };
 }
 
+/* ---------------- Satelliten-Korrektur der ERA5-Strahlung ----------------
+   sat-korrektur.js enthält je Rasterpunkt (Südtirol/Trentino 0,05°, sonst 0,25°) und Monat das Verhältnis Satellit (PVGIS-SARAH3)
+   zu ERA5 für Direkt- und Diffusstrahlung, Mittel 2005–2023. ERA5 unterschätzt im Sommer und
+   überschätzt bei Bewölkung im Winterhalbjahr; die Korrektur gleicht das an die Satellitendaten an. */
+function satFactors(lat, lon) {
+  const C = window.SAT_CORR;
+  if (!C || !C.grids) return null;
+  for (let gi = 0; gi < C.grids.length; gi++) {
+    const f = gridFactors(C, C.grids[gi], lat, lon, gi === C.grids.length - 1);
+    if (f) return { fb: f.slice(0, 12), fd: f.slice(12, 24) };
+  }
+  return null;
+}
+/* Faktoren aus einem Raster: bilinear zwischen den Nachbarpunkten, fehlende Punkte (Meer) auslassen.
+   Nur das letzte (gröbste) Raster darf an der Küste auf den nächsten Landpunkt ausweichen. */
+function gridFactors(C, g, lat, lon, coastFallback) {
+  const fi = (lat - g.lat0) / g.step, fj = (lon - g.lon0) / g.step;
+  if (!coastFallback && (fi < 0 || fj < 0 || fi > g.nLat - 1 || fj > g.nLon - 1)) return null;
+  const i0 = Math.floor(fi), j0 = Math.floor(fj);
+  const at = (i, j) => {
+    if (i < 0 || j < 0 || i >= g.nLat || j >= g.nLon) return null;
+    const off = (i * g.nLon + j) * 24;
+    if (g.data[off] === C.missing) return null;
+    const v = [];
+    for (let k = 0; k < 24; k++) v.push(C.min + C.alpha.indexOf(g.data[off + k]) * C.q);
+    return v;
+  };
+  const acc = new Array(24).fill(0);
+  let wsum = 0;
+  for (const [di, dj] of [[0, 0], [0, 1], [1, 0], [1, 1]]) {
+    const v = at(i0 + di, j0 + dj); if (!v) continue;
+    const wgt = (di ? fi - i0 : 1 - (fi - i0)) * (dj ? fj - j0 : 1 - (fj - j0)) + 1e-6;
+    for (let k = 0; k < 24; k++) acc[k] += v[k] * wgt;
+    wsum += wgt;
+  }
+  if (wsum) return acc.map(x => x / wsum);
+  if (!coastFallback) return null;
+  // Küste: nächster Landpunkt im Umkreis von 2 Rasterschritten
+  let best = null, bd = 9;
+  for (let di = -1; di <= 2; di++) for (let dj = -1; dj <= 2; dj++) {
+    const v = at(i0 + di, j0 + dj); if (!v) continue;
+    const d = Math.hypot(i0 + di - fi, j0 + dj - fj); if (d < bd) { bd = d; best = v; }
+  }
+  return best;
+}
+
+/* ---------------- Schwachlicht ----------------
+   Relativer Wirkungsgrad bei wenig Licht in der Form des PVGIS-Modells (Huld et al. 2011),
+   skaliert auf den Verlust bei 200 W/m² der gewählten Zelltechnologie. */
+const HULD_K1 = -0.017237, HULD_K2 = -0.040465;
+const HULD_200 = HULD_K1 * Math.log(0.2) + HULD_K2 * Math.log(0.2) ** 2;     // −7,7 % (PVGIS c-Si)
+function lowLight(g, loss200) {
+  if (g <= 0) return 1;
+  const x = Math.log(Math.max(g, 2) / 1000);
+  return Math.max(0, 1 + (loss200 / 100) / -HULD_200 * (HULD_K1 * x + HULD_K2 * x * x));
+}
+
+/* ---------------- Himmelssicht und Reihenverschattung ----------------
+   Anteil des diffusen Himmelslichts, den die Modulfläche sieht, wenn Berge (Horizont) und die
+   vordere Modulreihe Teile des Himmels verdecken. Verdeckter Himmel durch Gelände wird mit
+   dessen Reflexion (Albedo 0,2) ersetzt, verdeckter Himmel durch die Nachbarreihe mit nichts.
+   Numerische Integration über den Himmel, Ergebnis je Ausrichtung zwischengespeichert. */
+const TERRAIN_ALB = 0.2;
+const VF_FREE = { sky: 1, ter: 0 };
+function skyView(cache, N, hor, row) {
+  const tilt = Math.round(Math.acos(Math.max(-1, Math.min(1, N.u))) / D2R);
+  const az = tilt ? (Math.round((((Math.atan2(N.e, N.n) / D2R) + 360) % 360) / 2) * 2) % 360 : 0;
+  const key = `${tilt},${az},${hor ? 1 : 0},${row ? 1 : 0}`;
+  let v = cache.get(key);
+  if (v) return v;
+  const b = tilt * D2R, A = az * D2R, sb = Math.sin(b), cb = Math.cos(b);
+  const n = { e: sb * Math.sin(A), n: sb * Math.cos(A), u: cb };
+  // Punkte über die Modulhöhe (unten verdeckt die Vorderreihe mehr als oben)
+  const tans = row ? [0.1, 0.3, 0.5, 0.7, 0.9].map(t => (1 - t) * sb / (1 / row.gcr - (1 - t) * cb)) : [0];
+  let free = 0, vis = 0, ter = 0;
+  for (let ia = 0; ia < 72; ia++) {
+    const azd = (ia + 0.5) * 5, ar = azd * D2R, sa = Math.sin(ar), ca = Math.cos(ar);
+    const h = hor ? horAt(hor, azd) : 0;
+    const cphi = Math.cos(ar - A);
+    for (let ie = 0; ie < 45; ie++) {
+      const el = (ie + 0.5) * 2, er = el * D2R, ce = Math.cos(er);
+      const c = n.e * ce * sa + n.n * ce * ca + n.u * Math.sin(er);
+      if (c <= 0) continue;
+      const wgt = c * ce;                                   // cos(Einfallswinkel) · Raumwinkel
+      for (const t0 of tans) {
+        free += wgt;
+        const rm = row && cphi > 0 ? Math.atan(t0 * cphi) / D2R : 0;
+        if (el > Math.max(h, rm)) vis += wgt; else if (el > rm) ter += wgt;
+      }
+    }
+  }
+  v = free > 0 ? { sky: vis / free, ter: ter / free } : VF_FREE;
+  cache.set(key, v);
+  return v;
+}
+/* Verschatteter Anteil der Modulhöhe durch die vordere Reihe (unendlich lange Reihen) */
+function rowShade(s, N, gcr) {
+  const hz = Math.hypot(N.e, N.n);
+  if (hz < 1e-6 || s.u <= 0) return 0;
+  const x = (s.e * N.e + s.n * N.n) / hz;                   // Sonne waagrecht in Blickrichtung der Module
+  const ap = Math.atan2(s.u, x), beta = Math.acos(Math.min(1, N.u));
+  if (ap + beta >= Math.PI) return 0;
+  return Math.max(0, Math.min(1, 1 - Math.sin(ap) / (gcr * Math.sin(ap + beta))));
+}
+
 /* ---------------- Ertragssimulation ---------------- */
 function simulate(w, p) {
   // Flächen: bei fester Montage jede Dachfläche, bei Trackern eine Fläche
@@ -423,38 +563,70 @@ function simulate(w, p) {
         const b = a.tilt * D2R, A = (a.azim + 180) * D2R;
         N = { e: Math.sin(b) * Math.sin(A), n: Math.sin(b) * Math.cos(A), u: Math.cos(b) };
       }
-      return { name: a.name, kwp: a.kwp, tilt: a.tilt, azim: a.azim, N, e: 0, poa: 0, pdc: 0 };
+      return { name: a.name, kwp: a.kwp, tilt: a.tilt, azim: a.azim, N, e: 0, poa: 0, pdc: 0, cov: 0 };
     });
   const kwpTot = surf.reduce((s, a) => s + a.kwp, 0);
   if (!kwpTot) throw new Error('Keine Modulleistung angegeben');
   const ax = p.axisAz * D2R;
   const r = { e: Math.cos(ax), n: -Math.sin(ax) };   // horizontale Senkrechte zur Achse
   const maxRot = p.maxRot * D2R;
-  const U = MONTAGE[p.montage].U;
-  const kTemp = 0.9 * (1 - 0.2) / U;
+  const tK = MONTAGE[p.montage] || MONTAGE.open;
+  const ll200 = p.ll200 != null ? p.ll200 : 3;
   const pv = p.lossMode === 'pvgis';
   const dcFactor = (1 - p.lossShade / 100) * (1 + p.bifi / 100) * (pv ? (1 - p.sysLoss / 100) : (1 - p.lossSoil / 100) * (1 - p.lossDc / 100));
   const acFactor = pv ? 1 : (1 - p.lossAc / 100) * (p.avail / 100);
   const invEff = pv ? 1 : p.invEff / 100;
   const hor = p.horizonProfile || null;
-  let eNoHor = 0, eAll = 0;
   const acMax = p.acKw > 0 ? p.acKw : Infinity;
+  const toAc = x => Math.min(x * invEff, acMax) * acFactor;
+  // Modulreihen: feste Aufstellung in Reihen oder 1-Achs-Tracker (Dach parallel / 2-Achs: keine Reihen)
+  let rows = null;
+  if (p.mount === 'sat') rows = { gcr: p.gcr };
+  else if (p.mount === 'fixed' && p.bifSetup && p.bifSetup !== 'roofFlush') rows = { gcr: p.bifGcr };
+  if (rows && !(rows.gcr > 0.05 && rows.gcr < 0.98)) rows = null;
+  const nb = (ROW_LAYOUT[p.rowLayout] || ROW_LAYOUT['2P'])[1];
+  // elektrische Wirkung: ein Teilschatten legt den ganzen betroffenen Streifen lahm
+  const stepLoss = f => f < 0.01 ? f : Math.min(1, Math.ceil(f * nb - 1e-9) / nb);
+  const snowOn = p.snow !== false && !!w.snowfall && w.snowfall.some(v => v != null);
+  const snowTilt = surf.map(a => (p.mount === 'fixed' ? a.tilt : p.mount === 'sat' ? p.maxRot : 60) * D2R);
+  let snowAcc = 0;
+  const satF = p.satF || null;
+  const vfCache = new Map();
 
   const years = {};
   const daily = Array.from({ length: 12 }, () => ({ sum: new Float64Array(24), days: new Set() }));
-  let clipped = 0;
+  let clipped = 0, eAll = 0, eNoHor = 0, eNoRow = 0, eNoSnow = 0, dcAll = 0, dcNoLL = 0, ghiRaw = 0, ghiCor = 0;
   const n = w.t.length;
-  const yUsed = new Set();
   for (let i = 0; i < n; i++) {
-    const ghi = w.ghi[i], bh = w.bh[i], dhi = w.dhi[i], ta = w.ta[i];
+    let ghi = w.ghi[i], bh = w.bh[i] || 0, dhi = w.dhi[i] || 0;
+    const ta = w.ta[i];
     if (ghi == null || ta == null) continue;
     const s = sun(w.t[i] * 1000 - 1800e3, p.lat, p.lon);
     const Y = s.year, m = s.month;
     if (!years[Y]) years[Y] = { ghi: new Float64Array(12), poa: new Float64Array(12), e: new Float64Array(12), hours: 0, surf: surf.map(() => ({ e: 0, poa: 0 })) };
     const yr = years[Y]; yr.hours++;
+    ghiRaw += Math.max(ghi, 0);
+    if (satF && ghi > 0) {
+      bh = Math.max(bh, 0) * satF.fb[m]; dhi = Math.max(dhi, 0) * satF.fd[m];
+      ghi = bh + dhi;
+    }
+    ghiCor += Math.max(ghi, 0);
     yr.ghi[m] += ghi / 1000;
     daily[m].days.add(Math.floor(w.t[i] / 86400));
-    if (ghi <= 0) continue;
+    const ws = w.ws && w.ws[i] != null ? w.ws[i] : 1;
+    // Schnee: Neuschnee bedeckt die Module, abrutschen bei Wärme bzw. Sonne (Marion et al., NREL)
+    if (snowOn) {
+      snowAcc = snowAcc * 0.8 + (w.snowfall[i] || 0);
+      const sd = w.snowDepth ? w.snowDepth[i] : null;
+      if (sd != null && sd < 0.01) surf.forEach(a => { a.cov = 0; });
+      // ERA5-Schneefall gilt für die ganze Rasterzelle (im Gebirge eher Berglagen); nur zählen,
+      // wenn es am Standort selbst kalt genug ist (Temperatur ist auf die Standorthöhe umgerechnet)
+      else if (snowAcc >= 1 && ta <= 1) surf.forEach(a => { a.cov = 1; });
+    }
+    if (ghi <= 0) {
+      if (snowOn && ta > 0) surf.forEach((a, j) => { if (a.cov > 0) a.cov = Math.max(0, a.cov - 0.197 * Math.sin(snowTilt[j])); });
+      continue;
+    }
 
     const cosZ = s.u;
     let dni = 0;
@@ -485,7 +657,7 @@ function simulate(w, p) {
       const azC = Math.atan2(s.e, s.n) / D2R;
       blocked = elev < horAt(hor, azC);
     }
-    let pdcSum = 0, poaW = 0, pdcFree = 0;
+    let pdcSum = 0, poaW = 0, sNoHor = 0, sNoRow = 0, sNoSnow = 0;
     for (let j = 0; j < surf.length; j++) {
       const a = surf[j], N = NT || a.N;
       const cosB = Math.max(-1, Math.min(1, N.u));
@@ -493,25 +665,40 @@ function simulate(w, p) {
       const Rb = Math.max(cosAOI, 0) / Math.max(cosZ, 0.087);
       const iam = cosAOI > 0 ? Math.max(0, 1 - 0.05 * (1 / cosAOI - 1)) : 0;
       const gnd = ghi * p.albedo * (1 - cosB) / 2;
-      const calc = (blk) => {
-        const beam = blk ? 0 : dni * Math.max(cosAOI, 0);
-        const sky = Math.max(dhi, 0) * ((blk ? 0 : Ai * Rb) + (1 - Ai) * (1 + cosB) / 2);
+      const iso = dhi * (1 - Ai) * (1 + cosB) / 2, terr = ghi * TERRAIN_ALB * (1 + cosB) / 2;
+      const fs = rows && cosAOI > 0 ? stepLoss(rowShade(s, N, rows.gcr)) : 0;
+      const vfFor = (h, rw) => h || rw ? skyView(vfCache, N, h, rw) : VF_FREE;
+      const vfAll = vfFor(hor, rows);
+      const calc = (useHor, useRow, useSnow) => {
+        const blk = useHor && blocked, sh = useRow ? fs : 0;
+        const vf = (useHor || !hor) && (useRow || !rows) ? vfAll : vfFor(useHor ? hor : null, useRow ? rows : null);
+        const beam = blk ? 0 : dni * Math.max(cosAOI, 0) * (1 - sh);
+        const circ = blk ? 0 : dhi * Ai * Rb * (1 - sh);
+        const sky = circ + iso * vf.sky + terr * vf.ter;
         const poa = beam + sky + gnd;
         const poaEff = beam * iam + (sky + gnd) * 0.95;
-        const tc = ta + poa * kTemp;
-        return [Math.max(0, a.kwp * poaEff / 1000 * (1 + p.gamma / 100 * (tc - 25)) * dcFactor), poa];
+        const tc = ta + poa / (tK.U0 + tK.U1 * ws);
+        const llf = lowLight(poaEff, ll200);
+        let pdc = Math.max(0, a.kwp * poaEff / 1000 * llf * (1 + p.gamma / 100 * (tc - 25)) * dcFactor);
+        if (useSnow && a.cov > 0) pdc *= 1 - (rows ? stepLoss(a.cov) : a.cov);
+        return [pdc, poa, llf];
       };
-      const [pdc, poa] = calc(blocked);
-      pdcFree += blocked ? calc(false)[0] : pdc;
+      const [pFree, poa, llf] = calc(true, true, false);      // ohne Schnee
+      if (snowOn && a.cov > 0 && ta > -poa / 80) a.cov = Math.max(0, a.cov - 0.197 * Math.sin(snowTilt[j]));
+      const pdc = snowOn && a.cov > 0 ? calc(true, true, true)[0] : pFree;
+      sNoSnow += pFree;
+      sNoHor += hor ? calc(false, true, true)[0] : pdc;
+      sNoRow += rows ? calc(true, false, true)[0] : pdc;
+      dcNoLL += llf > 0 ? pdc / llf : pdc;
       a.pdc = pdc; pdcSum += pdc;
       poaW += poa * a.kwp / kwpTot;
       yr.surf[j].poa += poa / 1000;
     }
+    dcAll += pdcSum;
     // gemeinsamer Wechselrichter: Summe der Flächen, Begrenzung auf AC-Leistung
-    let pac = pdcSum * invEff;
-    if (pac > acMax) { clipped += pac - acMax; pac = acMax; }
-    pac *= acFactor;
-    eNoHor += Math.min(pdcFree * invEff, acMax) * acFactor; eAll += pac;
+    if (pdcSum * invEff > acMax) clipped += (pdcSum * invEff - acMax) * acFactor;
+    const pac = toAc(pdcSum);
+    eAll += pac; eNoHor += toAc(sNoHor); eNoRow += toAc(sNoRow); eNoSnow += toAc(sNoSnow);
     if (pdcSum > 0) for (let j = 0; j < surf.length; j++) yr.surf[j].e += pac * surf[j].pdc / pdcSum;
     yr.poa[m] += poaW / 1000;
     yr.e[m] += pac;
@@ -530,12 +717,19 @@ function simulate(w, p) {
   const sum = a => a.reduce((x, y) => x + y, 0);
   const E = sum(avg.e), H = sum(avg.poa), G = sum(avg.ghi);
   const perYear = useYears.map(y => ({ year: y, e: sum(years[y].e) }));
+  const yearMonthly = {};
+  Object.keys(years).forEach(y => { yearMonthly[y] = Array.from(years[y].e); });
   const dailyProfile = daily.map(d => Array.from(d.sum, v => d.days.size ? v / d.days.size : 0));
+  const rel = (a, b) => b > 0 ? 1 - a / b : 0;
   return {
     monthly: avg, E, H, G, kwp: kwpTot, spec: E / kwpTot, PR: H > 0 ? E / (kwpTot * H) : 0,
     surfaces: surf.map(a => ({ name: a.name, kwp: a.kwp, tilt: a.tilt, azim: a.azim, e: a.e, poa: a.poa, spec: a.kwp ? a.e / a.kwp : 0 })),
-    perYear, years: useYears, daily: dailyProfile, clipLoss: clipped / k, hours: n,
-    horizon: hor, horLoss: hor && eNoHor > 0 ? 1 - eAll / eNoHor : 0
+    perYear, years: useYears, yearMonthly, daily: dailyProfile, clipLoss: clipped / k, hours: n,
+    horizon: hor, horLoss: hor ? rel(eAll, eNoHor) : 0,
+    rows: !!rows, rowLoss: rows ? rel(eAll, eNoRow) : 0,
+    snow: snowOn, snowLoss: snowOn ? rel(eAll, eNoSnow) : null,
+    lowLightLoss: rel(dcAll, dcNoLL),
+    satCorr: satF ? ghiCor / ghiRaw - 1 : null
   };
 }
 
@@ -668,17 +862,59 @@ async function calculate(goToReport = true) {
     }
     st.textContent = 'Berechne Ertrag …';
     await new Promise(r => setTimeout(r, 20));
-    SIM = simulate(w, Object.assign({}, S, { horizonProfile: hor }));
-    SIM.meta = { y1: w.y1, y2: w.y2, end: w.end };
+    const simP = Object.assign({}, S, { horizonProfile: hor, satF: S.satCorr ? satFactors(S.lat, S.lon) : null });
+    SIM = simulate(w, simP);
+    SIM.meta = { y1: w.y1, y2: w.y2, end: w.end, model: w.model };
     SIM.lat = S.lat; SIM.lon = S.lon;
+    let refErr = '';
+    try { await compareRef(SIM, simP, st); } catch (e) { refErr = ' Abgleich nicht möglich: ' + (e.message || e) + '.'; }
     ECON = economics(SIM);
     renderReport();
-    st.textContent = `Fertig: ${fmt(SIM.E / 1000, 1)} MWh/a aus ${SIM.years.length} Wetterjahren${hor ? `, Horizontverlust ${fmt(SIM.horLoss * 100, 1)} %` : ''}.` + horErr;
+    st.textContent = `Fertig: ${fmt(SIM.E / 1000, 1)} MWh/a aus ${SIM.years.length} Wetterjahren${hor ? `, Horizontverlust ${fmt(SIM.horLoss * 100, 1)} %` : ''}` +
+      `${SIM.snowLoss ? `, Schnee ${fmt(SIM.snowLoss * 100, 1)} %` : ''}${SIM.ref && SIM.ref.applied ? ', an Vergleichswerte angepasst' : ''}.` + horErr + refErr;
     if (goToReport === true) showTab('bericht');
   } catch (e) {
     st.textContent = 'Berechnung fehlgeschlagen: ' + (e.message || e) + '. Internetverbindung prüfen und erneut versuchen.';
     st.classList.add('err');
   } finally { btn.disabled = false; }
+}
+/* Abgleich mit gemessenen Monatswerten oder PVGIS; optional als Monatsfaktoren übernehmen */
+async function compareRef(sim, simP, st) {
+  sim.ref = null;
+  if (S.refMode === 'off' || !S.refMonthly.some(v => v > 0)) return;
+  let simM = sim.monthly.e.slice(), year = null;
+  if (S.refMode === 'measured') {
+    year = Math.round(S.refYear);
+    if (sim.yearMonthly[year]) simM = sim.yearMonthly[year].slice();
+    else {
+      st.textContent = `Lade Wetterdaten ${year} für den Abgleich …`;
+      const w2 = await loadWeather(S.lat, S.lon, year, year);
+      const ym = simulate(w2, simP).yearMonthly[year];
+      if (!ym) throw new Error('für ' + year + ' gibt es keine Wetterdaten');
+      simM = ym.slice();
+    }
+  }
+  const ref = S.refMonthly.slice();
+  const use = ref.map((v, m) => v > 0 && simM[m] > 0);
+  let sr = 0, ss = 0;
+  use.forEach((u, m) => { if (u) { sr += ref[m]; ss += simM[m]; } });
+  if (!ss) return;
+  const overall = sr / ss;
+  const factor = use.map((u, m) => Math.max(0.5, Math.min(1.5, u ? ref[m] / simM[m] : overall)));
+  sim.ref = { mode: S.refMode, year, ref, sim: simM, use, factor, overall, applied: false, k: 1 };
+  if (S.refApply) applyCalibration(sim);
+}
+function applyCalibration(sim) {
+  const f = sim.ref.factor, E0 = sim.E;
+  for (let m = 0; m < 12; m++) sim.monthly.e[m] *= f[m];
+  sim.daily = sim.daily.map((d, m) => d.map(v => v * f[m]));
+  sim.perYear = sim.perYear.map(py => ({ year: py.year, e: sim.yearMonthly[py.year].reduce((a, v, m) => a + v * f[m], 0) }));
+  sim.E = sim.monthly.e.reduce((a, b) => a + b, 0);
+  const k = E0 > 0 ? sim.E / E0 : 1;
+  sim.surfaces.forEach(a => { a.e *= k; a.spec *= k; });
+  sim.spec = sim.E / sim.kwp; sim.PR = sim.H > 0 ? sim.E / (sim.kwp * sim.H) : 0;
+  sim.clipLoss *= k;
+  sim.ref.applied = true; sim.ref.k = k;
 }
 function recalcEconomics() {
   readInputs(); saveCurrent(); renderHist();
@@ -686,6 +922,14 @@ function recalcEconomics() {
 }
 
 /* ---------------- Preis-UI ---------------- */
+function buildRefMonthly() {
+  const g = $('#refMonthly'); g.innerHTML = '';
+  MONTHS.forEach((m, i) => {
+    const l = document.createElement('label'); l.textContent = m + ' (kWh)';
+    const inp = document.createElement('input'); inp.type = 'number'; inp.step = '1'; inp.min = '0'; inp.inputMode = 'decimal';
+    inp.value = S.refMonthly[i] || ''; l.appendChild(inp); g.appendChild(l);
+  });
+}
 function buildOwnMonthly() {
   const g = $('#ownMonthly'); g.innerHTML = '';
   MONTHS.forEach((m, i) => {
@@ -761,11 +1005,17 @@ function renderReport() {
   const tl = S.lossMode === 'pvgis' ? S.sysLoss : (1 - (1 - S.lossSoil / 100) * (1 - S.lossDc / 100) * (S.invEff / 100) * (1 - S.lossAc / 100) * (S.avail / 100)) * 100;
   plant.push(['Systemverluste', fmt(tl, 1) + ' %' + (S.lossMode === 'pvgis' ? ' (wie PVGIS)' : '')]);
   if (S.lossShade > 0) plant.push(['Nahverschattung', fmt(S.lossShade, 1) + ' %']);
-  plant.push(['Berghorizont', SIM.horizon ? 'automatisch, −' + fmt(SIM.horLoss * 100, 1) + ' %' : 'nicht berücksichtigt'], ['Investition', eur(ECON.capex)]);
+  plant.push(['Berghorizont', SIM.horizon ? 'automatisch, −' + fmt(SIM.horLoss * 100, 1) + ' %' : 'nicht berücksichtigt']);
+  if (SIM.rows) plant.push(['Reihenverschattung', `−${fmt(SIM.rowLoss * 100, 1)} % (GCR ${fmt(S.mount === 'sat' ? S.gcr : S.bifGcr, 2)}, ${(ROW_LAYOUT[S.rowLayout] || ROW_LAYOUT['2P'])[0]})`]);
+  plant.push(['Schnee auf Modulen', SIM.snowLoss != null ? '−' + fmt(SIM.snowLoss * 100, 1) + ' %' : 'nicht berücksichtigt']);
+  plant.push(['Schwachlicht', '−' + fmt(SIM.lowLightLoss * 100, 1) + ' %']);
+  plant.push(['Satelliten-Korrektur', SIM.satCorr != null ? `Globalstrahlung ${SIM.satCorr >= 0 ? '+' : '−'}${fmt(Math.abs(SIM.satCorr) * 100, 1)} %` : (S.satCorr ? 'für diesen Ort keine Daten' : 'aus')]);
+  if (SIM.ref && SIM.ref.applied) plant.push(['Abgleich', `Ertrag ${SIM.ref.k >= 1 ? '+' : '−'}${fmt(Math.abs(SIM.ref.k - 1) * 100, 1)} % an ${SIM.ref.mode === 'pvgis' ? 'PVGIS' : 'Messwerte ' + SIM.ref.year} angepasst`]);
+  plant.push(['Investition', eur(ECON.capex)]);
   kv($('#rPlant'), plant);
 
   const kp = [
-    { l: 'Jahresertrag', v: fmt(SIM.E / 1000, 1), u: 'MWh', s: `${fmt(SIM.E)} kWh im Mittel ${SIM.years[0]}–${SIM.years[SIM.years.length - 1]}`, hero: true },
+    { l: 'Jahresertrag', v: fmt(SIM.E / 1000, 1), u: 'MWh', s: `${fmt(SIM.E)} kWh im Mittel ${SIM.years[0]}–${SIM.years[SIM.years.length - 1]}${SIM.ref && SIM.ref.applied ? ', abgeglichen' : ''}`, hero: true },
     { l: 'Spezifischer Ertrag', v: fmt(SIM.spec), u: 'kWh/kWp', s: 'pro Jahr' },
     { l: 'Performance Ratio', v: fmt(SIM.PR * 100, 1), u: '%', s: `Modulebene ${fmt(SIM.H)} kWh/m²` },
     S.selfShare > 0
@@ -795,6 +1045,27 @@ function renderReport() {
   th += `</tbody><tfoot><tr><td>Jahr</td><td>${fmt(SIM.G)}</td><td>${fmt(SIM.H)}</td><td>${fmt(SIM.E)}</td><td>${fmt(SIM.spec)}</td><td>100 %</td><td>${fmt(m1.price, 1)}</td><td>${eur(sumRev)}</td>` +
     (sc ? `<td>${eur(sumSave)}</td>` : '') + '</tr></tfoot>';
   $('#rMonthTable').innerHTML = th;
+
+  // Abgleich mit Vergleichswerten
+  const R = SIM.ref;
+  $('#rRefSec').hidden = !R;
+  if (R) {
+    const src = R.mode === 'pvgis' ? 'PVGIS' : 'Messung ' + R.year;
+    const simLbl = R.mode === 'pvgis' ? 'App (Mittel)' : 'App ' + R.year;
+    let rt = `<thead><tr><th>Monat</th><th>${simLbl} kWh</th><th>${src} kWh</th><th>Abweichung</th><th>Faktor</th></tr></thead><tbody>`;
+    let a = 0, b = 0;
+    for (let m = 0; m < 12; m++) {
+      const u = R.use[m];
+      if (u) { a += R.sim[m]; b += R.ref[m]; }
+      rt += `<tr><td>${MONTHS_LONG[m]}</td><td>${fmt(R.sim[m])}</td><td>${u ? fmt(R.ref[m]) : '–'}</td><td class="${u ? (R.ref[m] >= R.sim[m] ? 'pos' : 'neg') : ''}">${u ? (R.ref[m] >= R.sim[m] ? '+' : '') + fmt((R.ref[m] / R.sim[m] - 1) * 100, 1) + ' %' : '–'}</td><td>${fmt(R.factor[m], 2)}${u ? '' : ' *'}</td></tr>`;
+    }
+    rt += `</tbody><tfoot><tr><td>Verglichene Monate</td><td>${fmt(a)}</td><td>${fmt(b)}</td><td>${b >= a ? '+' : ''}${fmt((R.overall - 1) * 100, 1)} %</td><td>${fmt(R.overall, 2)}</td></tr></tfoot>`;
+    $('#rRefTable').innerHTML = rt;
+    $('#rRefNote').textContent = (R.mode === 'measured'
+      ? `Die App hat ${R.year} mit dem Wetter dieses Jahres nachgerechnet; die Abweichung zeigt also den Modellfehler und Besonderheiten der Anlage (Ausfälle, Verschmutzung, Abregelung), nicht ein anderes Wetter.`
+      : `PVGIS rechnet mit Satellitendaten 2005–2023. Für einen fairen Vergleich in der App dieselben Wetterjahre und dieselben Systemverluste wählen.`) +
+      (R.applied ? ` Die Faktoren sind auf alle Monatserträge, die Wirtschaftlichkeit und den Bericht angewendet (* = Monat ohne Vergleichswert, Mittelwert verwendet).` : ` Die Faktoren sind nicht angewendet (Option „Abweichung als Korrektur übernehmen“).`);
+  }
 
   // Dachflächen
   const showSurf = S.mount === 'fixed' && surfs.length > 1;
@@ -846,12 +1117,15 @@ function renderReport() {
   $('#rMethod').innerHTML = [
     `Wetterdaten: stündliche Globalstrahlung, Direkt- und Diffusstrahlung sowie Lufttemperatur aus der ERA5-Reanalyse (Copernicus/ECMWF) über Open-Meteo, Mittel der Jahre ${SIM.years.join(', ')}.`,
     `Strahlung auf Modulebene nach Hay-Davies, Sonnenstand stündlich berechnet; Nachführung ${S.mount === 'sat' ? 'mit idealem Tracking-Winkel' + (S.backtrack ? ' und Backtracking' : '') : S.mount === 'dat' ? 'ideal zweiachsig' : 'keine'}.` + (S.mount === 'fixed' && (SIM.surfaces || []).length > 1 ? ` Jede Dachfläche wird mit eigener Neigung und Ausrichtung berechnet; die Leistungen werden stündlich addiert und gemeinsam über den Wechselrichter begrenzt.` : ''),
-    `Einfallswinkelverluste (ASHRAE, b₀ = 0,05), Modultemperatur nach Faiman/PVsyst (U = ${MONTAGE[S.montage].U} W/m²K), lineare Temperaturkorrektur.` + (S.bifType === 'bifi' ? ` Bifazial-Mehrertrag als Richtwert: Bifazialität × Albedo × Rückseiten-Sichtfaktor (abhängig von Höhe über Boden und Reihenabstand); typische Unsicherheit ±2 Prozentpunkte.` : '') + (SIM.clipLoss > 1 ? ` Wechselrichter-Begrenzung kostet ca. ${fmt(SIM.clipLoss)} kWh/a.` : ''),
+    (SIM.satCorr != null ? `Satelliten-Korrektur: Direkt- und Diffusstrahlung je Monat an PVGIS-SARAH3 (Satellit, 2005–2023) angeglichen, da ERA5 im Sommer meist zu wenig und bei Bewölkung im Winter zu viel Sonne liefert; Globalstrahlung dadurch ${SIM.satCorr >= 0 ? '+' : '−'}${fmt(Math.abs(SIM.satCorr) * 100, 1)} %.` : `Keine Satelliten-Korrektur: Einstrahlung unverändert aus ERA5.`),
+    `Einfallswinkelverluste (ASHRAE, b₀ = 0,05), Modultemperatur nach Faiman mit stündlichem Wind (U₀ = ${fmt((MONTAGE[S.montage] || MONTAGE.open).U0, 1)}, U₁ = ${fmt((MONTAGE[S.montage] || MONTAGE.open).U1, 1)}), lineare Temperaturkorrektur. Schwachlichtverhalten in der Form des PVGIS-Modells (Huld), ${fmt(S.ll200, 1)} % Wirkungsgradverlust bei 200 W/m²: −${fmt(SIM.lowLightLoss * 100, 1)} % im Jahr.` + (S.bifType === 'bifi' ? ` Bifazial-Mehrertrag als Richtwert: Bifazialität × Albedo × Rückseiten-Sichtfaktor (abhängig von Höhe über Boden und Reihenabstand); typische Unsicherheit ±2 Prozentpunkte.` : '') + (SIM.clipLoss > 1 ? ` Wechselrichter-Begrenzung kostet ca. ${fmt(SIM.clipLoss)} kWh/a.` : ''),
     `Strompreise: PUN bzw. PUN Index GME (Gestore dei Mercati Energetici), Monatsmittel. Für Jahre ohne Monatswerte wird das Jahresmittel verwendet.`,
     `Der PV-Profilfaktor bildet ab, dass PV-Strom überwiegend in Stunden mit niedrigeren Preisen verkauft wird. Eigenverbrauchte Energie wird mit dem Bezugspreis bewertet (Steigerung ${fmt(S.retailEsc, 1)} %/a), Betriebskosten steigen mit ${fmt(S.opexEsc, 1)} %/a.`,
     SIM.horizon
-      ? `Berghorizont: aus dem Copernicus-Höhenmodell (90 m) über Open-Meteo in 36 Richtungen bis 30 km Entfernung berechnet. Steht die Sonne unter dem Horizont, entfällt die Direktstrahlung. Ertragsverlust durch den Horizont: ${fmt(SIM.horLoss * 100, 1)} %. Nahverschattung durch Gebäude oder Bäume: ${fmt(S.lossShade, 1)} %.`
+      ? `Berghorizont: aus dem Copernicus-Höhenmodell (90 m) über Open-Meteo in 24 Richtungen bis 30 km Entfernung berechnet. Steht die Sonne unter dem Horizont, entfällt die Direktstrahlung; der von Bergen verdeckte Teil des Himmels liefert kein diffuses Himmelslicht, nur Geländereflexion. Ertragsverlust durch den Horizont: ${fmt(SIM.horLoss * 100, 1)} %. Nahverschattung durch Gebäude oder Bäume: ${fmt(S.lossShade, 1)} %.`
       : `Der Berghorizont ist nicht berücksichtigt. Verschattung wird nur über den Wert „Nahverschattung“ (${fmt(S.lossShade, 1)} %) abgebildet.`,
+    SIM.rows ? `Reihenverschattung: Schatten der Vorderreihe stündlich aus Sonnenstand, Neigung und Belegungsgrad (GCR ${fmt(S.mount === 'sat' ? S.gcr : S.bifGcr, 2)}); ein Teilschatten legt den ganzen betroffenen Modulstreifen lahm (${(ROW_LAYOUT[S.rowLayout] || ROW_LAYOUT['2P'])[0]}). Die Vorderreihe verdeckt außerdem einen Teil des Himmels. Verlust: ${fmt(SIM.rowLoss * 100, 1)} %.` : `Keine Reihenverschattung (dachparallel bzw. 2-Achs-Tracker).`,
+    SIM.snowLoss != null ? `Schnee: stündlicher Schneefall und Schneehöhe aus ERA5; Neuschnee bedeckt die Module, er rutscht je nach Neigung bei Plusgraden bzw. Sonne ab (Modell nach Marion, NREL). Ertragsverlust durch Schnee: ${fmt(SIM.snowLoss * 100, 1)} %.` : `Schnee auf den Modulen ist nicht berücksichtigt.`,
     S.lossMode === 'pvgis' ? `Verlustmodell wie PVGIS: ${fmt(S.sysLoss, 1)} % Systemverluste (Kabel, Wechselrichter, Verschmutzung usw.); Temperatur- und Reflexionsverluste werden zusätzlich stündlich berechnet.` : 'Verlustmodell detailliert: Verschmutzung, DC-Verluste, Wechselrichter, AC-Verluste und Verfügbarkeit einzeln.',
     `Alle Angaben sind Schätzungen ohne Gewähr. Tatsächliche Erträge hängen von Wetter, Verschattung, Komponenten und Betrieb ab; künftige Strompreise sind unsicher. Steuern, Förderungen und Finanzierung sind nicht berücksichtigt.`
   ].map(t => `<li>${t}</li>`).join('');
@@ -1076,7 +1350,7 @@ function deleteProject() {
 
 /* ---------------- Start ---------------- */
 function init() {
-  buildOwnMonthly(); buildYearSelects(); buildPriceTable(); writeInputs(); buildArrays(); buildProjSelect();
+  buildOwnMonthly(); buildRefMonthly(); buildYearSelects(); buildPriceTable(); writeInputs(); buildArrays(); buildProjSelect();
   $('#addArray').addEventListener('click', () => {
     readInputs();
     const last = S.arrays[S.arrays.length - 1] || { tilt: 30, azim: 0 };
@@ -1108,6 +1382,7 @@ function init() {
     readInputs(); saveCurrent(); updateVisibility(); drawOrientation();
     if (el.closest('details') && el.closest('details').querySelector('summary').textContent.startsWith('Wirtschaft')) recalcEconomics();
   }));
+  $$('#refMonthly input').forEach(el => el.addEventListener('change', () => { readInputs(); saveCurrent(); }));
   // GCR-Rechner: Modulbreite / Reihenabstand <-> Belegungsgrad
   const gcrSync = src => {
     if (src === 'gcr') { if (S.gcr > 0 && S.trkWidth > 0) S.trkPitch = +(S.trkWidth / S.gcr).toFixed(2); }
